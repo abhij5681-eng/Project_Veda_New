@@ -5,6 +5,9 @@ import ChatInterface from './components/ChatInterface';
 import Settings from './components/Settings';
 import { getInventory, getUserPreferences, updateUserPreferences } from './api';
 
+// 👇 Import the Guardian (Make sure SessionGuardian.jsx is in the components folder!)
+import SessionGuardian from './components/SessionGuardian';
+
 export default function App() {
   const [userEmail, setUserEmail] = useState(localStorage.getItem('veda_user') || null); 
   const [inventory, setInventory] = useState({});
@@ -28,6 +31,19 @@ export default function App() {
       loadCloudPreferences(userEmail);
     }
   }, [userEmail]);
+  
+  const handleLogout = () => {
+    setUserEmail(null);
+    setActiveSubject(null);
+    setInventory({});
+    localStorage.removeItem('veda_user'); 
+  };
+
+  // 👇 The new Force Logout function triggered by the Oracle
+  const handleForceLogout = () => {
+    handleLogout(); // Clears everything cleanly!
+    console.log("User force-logged out due to inactivity.");
+  };
 
   const loadCloudPreferences = async (email) => {
     try {
@@ -60,13 +76,6 @@ export default function App() {
   const handleLoginSuccess = (email) => {
     setUserEmail(email);
     localStorage.setItem('veda_user', email); 
-  };
-
-  const handleLogout = () => {
-    setUserEmail(null);
-    setActiveSubject(null);
-    setInventory({});
-    localStorage.removeItem('veda_user'); 
   };
 
   const toggleTheme = async () => {
@@ -115,6 +124,9 @@ export default function App() {
   return (
     <div className={theme === 'light' ? 'light-mode' : ''} style={{ display: 'flex', height: '100dvh', width: '100vw', overflow: 'hidden', position: 'fixed', top: 0, left: 0, backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)' }}>
       
+      {/* 👇 NEW: Mount the Guardian here at the top level! */}
+      {userEmail && <SessionGuardian onForceLogout={handleForceLogout} />}
+
       {isMobile && sidebarOpen && (
         <div 
           onClick={() => setSidebarOpen(false)}

@@ -44,19 +44,22 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [proactiveCache, setProactiveCache] = useState(null);
   const [messageCountSinceCheckIn, setMessageCountSinceCheckIn] = useState(0);
   
+  // Track the last time a quiz was shown
+  const [lastQuizTime, setLastQuizTime] = useState(Date.now());
+  
   useEffect(() => {
-  if (activeSubject && userEmail) {
-    getChatHistory(userEmail, activeSubject).then(setMessages);
-    closeQuiz(); 
-    setEditingIndex(null);
+    if (activeSubject && userEmail) {
+      getChatHistory(userEmail, activeSubject).then(setMessages);
+      closeQuiz(); 
+      setEditingIndex(null);
 
-    // 👇 Silently pre-fetch a question in the background right on startup
-    setProactiveCache(null);
-    setMessageCountSinceCheckIn(0);
-    fetchProactiveQuestion(userEmail, activeSubject, language)
-      .then(data => { if (data.status === 'success') setProactiveCache(data); })
-      .catch(err => console.log("Background pre-fetch idle:", err));
-  }
+      // Silently pre-fetch a question in the background right on startup
+      setProactiveCache(null);
+      setMessageCountSinceCheckIn(0);
+      fetchProactiveQuestion(userEmail, activeSubject, language)
+        .then(data => { if (data.status === 'success') setProactiveCache(data); })
+        .catch(err => console.log("Background pre-fetch idle:", err));
+    }
   }, [activeSubject, userEmail, language]);
 
   useEffect(() => {
@@ -95,26 +98,32 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           return [...prev.slice(0, -1), last];
         });
       }, language);
+      
       // Track activity count after a successful chat stream
-const nextCount = messageCountSinceCheckIn + 1;
-setMessageCountSinceCheckIn(nextCount);
+      const nextCount = messageCountSinceCheckIn + 1;
+      setMessageCountSinceCheckIn(nextCount);
 
-// 🧠 PROACTIVE ENGINE EVALUATION:
-// If the user has chatted back and forth a bit, and a question is fully baked in the cache...
-if (nextCount >= 2 && proactiveCache) {
-  // Instantly load it from memory!
-  setQuizData(proactiveCache);
-  setIsQuizOpen(true);
+      // PROACTIVE ENGINE EVALUATION:
+      const minutesSinceLastQuiz = (Date.now() - lastQuizTime) / 1000 / 60;
 
-  // Reset triggers and flush cache for the next round
-  setProactiveCache(null);
-  setMessageCountSinceCheckIn(0);
+      // Veda only interrupts IF:
+      // 1. She has a question ready in the cache
+      // 2. You've sent at least 3 messages
+      // 3. It has been at least 3 minutes since the last check-in
+      if (proactiveCache && nextCount >= 3 && minutesSinceLastQuiz >= 3) {
+        setQuizData(proactiveCache);
+        setIsQuizOpen(true);
+        
+        // Reset the clock and counters
+        setLastQuizTime(Date.now());
+        setProactiveCache(null);
+        setMessageCountSinceCheckIn(0);
 
-  // Silently queue up the NEXT question in the background ahead of time
-  fetchProactiveQuestion(userEmail, activeSubject, language)
-    .then(data => { if (data.status === 'success') setProactiveCache(data); })
-    .catch(err => console.log(err));
-}
+        // Queue up the next one
+        fetchProactiveQuestion(userEmail, activeSubject, language)
+          .then(data => { if (data.status === 'success') setProactiveCache(data); })
+          .catch(err => console.log(err));
+      }
     } catch (error) {
       setMessages((prev) => {
         const last = { ...prev[prev.length - 1] };
@@ -222,12 +231,18 @@ if (nextCount >= 2 && proactiveCache) {
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '600px', borderRadius: '12px', border: `1px solid var(--border)`, padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
             
+            {/* NEW HEADER ADDED HERE */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <FileQuestion color={chatColor} size={24} /> Knowledge Check
-              </h3>
-              <button onClick={closeQuiz} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer' }}>
-                <X size={24} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <Sparkles color={chatColor} size={20} /> Quick Check from Veda
+                </h3>
+                <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                  You've been studying for a while. Let's do a quick memory check!
+                </span>
+              </div>
+              <button onClick={closeQuiz} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
+                Later <X size={16} />
               </button>
             </div>
 
@@ -248,7 +263,6 @@ if (nextCount >= 2 && proactiveCache) {
                     let showCorrect = selectedOption && isCorrectAnswer;
                     let showWrong = selectedOption && (selectedOption === opt) && !isCorrectAnswer;
 
-                    // 👇 FIXED: Base style matches the active workspace/chat color instead of pitch black
                     let bgColor = chatColor; 
                     let borderColor = chatColor;
                     let fontColor = '#ffffff';
@@ -263,7 +277,6 @@ if (nextCount >= 2 && proactiveCache) {
                         borderColor = '#ef4444';
                         fontColor = '#ef4444';
                       } else {
-                        // Options that weren't selected fade out nicely
                         bgColor = 'rgba(255, 255, 255, 0.03)';
                         borderColor = 'var(--border)';
                         fontColor = 'var(--text-muted)';
@@ -274,13 +287,13 @@ if (nextCount >= 2 && proactiveCache) {
                       <button
                         key={idx}
                         onClick={() => {
-                        setSelectedOption(opt);
-                        // Tell Veda's brain if we got it right!
-                        if (quizData.concept_id) {
-                          const isCorrect = (opt === quizData.correct_answer);
-                          updateConceptMastery(quizData.concept_id, isCorrect);
-                        }
-                      }}
+                          setSelectedOption(opt);
+                          // Tell Veda's brain if we got it right!
+                          if (quizData.concept_id) {
+                            const isCorrect = (opt === quizData.correct_answer);
+                            updateConceptMastery(quizData.concept_id, isCorrect);
+                          }
+                        }}
                         disabled={!!selectedOption}
                         style={{
                           padding: '1rem',
@@ -303,7 +316,7 @@ if (nextCount >= 2 && proactiveCache) {
                 {selectedOption && (
                   <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: '8px', background: selectedOption === quizData.correct_answer ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444'}` }}>
                     <p style={{ color: selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444', fontWeight: '600' }}>
-                      {selectedOption === quizData.correct_answer ? "🎉 Correct!" : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
+                      {selectedOption === quizData.correct_answer ? "✨ Correct!" : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
                     </p>
                   </div>
                 )}
