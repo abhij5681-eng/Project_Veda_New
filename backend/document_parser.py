@@ -93,7 +93,7 @@ def _extract_image_with_gemini(file_bytes: bytes, mime_type: str, filename: str)
     )
 
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model="gemini-3.8-flash",
         contents=[
             types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
             prompt,
