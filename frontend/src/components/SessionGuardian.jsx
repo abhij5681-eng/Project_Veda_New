@@ -6,8 +6,8 @@ export default function SessionGuardian({ onForceLogout }) {
 
   // ⚠️ FOR TESTING: Set to 5 seconds and 10 seconds
   // Change to (30 * 60 * 1000) and (60 * 60 * 1000) for production!
-  const WARNING_TIME = 5 * 1000; 
-  const LOGOUT_TIME = 10 * 1000; 
+  const WARNING_TIME = 30 * 60 * 1000; // 30 minutes
+  const LOGOUT_TIME = 60 * 60 * 1000;  // 60 minutes
 
   const acknowledgeOracle = useCallback(() => {
     setShowOracle(false);
