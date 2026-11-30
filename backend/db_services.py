@@ -38,11 +38,23 @@ def process_pdf(file_bytes):
     chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
     return chunks
 
-def process_raw_text(file_bytes):
-    """Extracts text from raw bytes and splits it into manageable chunks."""
-    text = file_bytes.decode('utf-8', errors='ignore')
+def process_raw_text(data):
+    """Splits either a decoded string or raw UTF-8 bytes into overlapping chunks."""
+    if isinstance(data, bytes):
+        text = data.decode('utf-8', errors='ignore')
+    else:
+        text = str(data)
+
     chunk_size = 1000
-    chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
+    overlap = 150
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = start + chunk_size
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        start += chunk_size - overlap
     return chunks
 
 def upload_to_supabase_storage(user_email, subject_name, filename, file_bytes):

@@ -26,6 +26,7 @@ from db_services import (
 from auth_services import hash_password, verify_password, generate_otp, send_otp_email
 from ai_services import ask_veda_stream, generate_with_failover_stream, extract_concepts
 from quiz_services import router as quiz_router
+from document_parser import extract_text_from_upload, SUPPORTED_EXTENSIONS
 
 app = FastAPI(title="Project Veda API")
 
@@ -49,7 +50,7 @@ app.add_middleware(
 
 app.include_router(quiz_router)
 
-# --- REQUEST MODELS (Notice the language fields!) ---
+# --- REQUEST MODELS ---
 class LoginReq(BaseModel):
     email: str
     password: str
@@ -67,13 +68,13 @@ class ChatReq(BaseModel):
     user_email: str
     subject: str
     question: str
-    language: str = "English"  # 👈 CRITICAL FIX
+    language: str = "English"
 
 class ToolReq(BaseModel):
     user_email: str
     subject: str
     tool_type: str  
-    language: str = "English"  # 👈 CRITICAL FIX
+    language: str = "English"
 
 class UpdateHistoryReq(BaseModel):
     user_email: str
@@ -160,14 +161,36 @@ async def upload_file(
     subject: str = Form(...),
     file: UploadFile = File(...)
 ):
-    if not file.filename.lower().endswith(".pdf"):
-        return {"message": f"Silently ignored non-PDF: {file.filename}", "status": "ignored"}
+    ext = os.path.splitext(file.filename.lower())[1]
+    if ext not in SUPPORTED_EXTENSIONS:
+        return {
+            "message": f"Unsupported file format ({ext}): {file.filename}",
+            "status": "ignored"
+        }
 
     try:
         contents = await file.read()
-        chunks = process_pdf(contents)
+
+        # 1. Extract text/visual descriptions from PDF, PPTX, DOCX, TXT, MD, or Image
+        extracted_text = extract_text_from_upload(
+            file_bytes=contents,
+            filename=file.filename,
+            content_type=file.content_type or ""
+        )
+
+        if not extracted_text or not extracted_text.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not extract readable text from {file.filename}."
+            )
+
+        # 2. Chunk the extracted text using your existing raw text chunker
+        chunks = process_raw_text(extracted_text)
+
+        # 3. Upload original file to Supabase Storage
         upload_to_supabase_storage(user_email, subject, file.filename, contents)
         
+        # 4. Generate embeddings and store chunks in pgvector
         supabase = get_supabase()
         for chunk in chunks:
             embedding = get_embedding(chunk)
@@ -179,10 +202,10 @@ async def upload_file(
                 "embedding": embedding
             }).execute()
             
-        # 👇 NEW: Extract and store concepts for proactive check-ins
+        # 5. Extract and store concepts for proactive check-ins
         try:
-            print("🧠 Extracting concepts from uploaded document...")
-            full_text = "\n".join(chunks)[:30000] # Give Gemini the first 30k characters
+            print(f"🧠 Extracting concepts from {file.filename}...")
+            full_text = "\n".join(chunks)[:30000]
             concepts = extract_concepts(full_text)
             
             if concepts:
@@ -197,15 +220,15 @@ async def upload_file(
                     }
                     for concept in concepts
                 ]
-                
-                # Upsert into our new table!
                 supabase.table("concept_mastery").upsert(concept_rows).execute()
                 print(f"✅ Extracted and saved {len(concepts)} concepts to database!")
         except Exception as e:
             print(f"Warning: Concept extraction failed: {e}")
             
-        return {"message": f"Successfully uploaded {file.filename}"}
+        return {"message": f"Successfully uploaded {file.filename}", "status": "success"}
         
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Upload error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -261,7 +284,6 @@ def chat_stream(req: ChatReq):
 
     def event_generator():
         full_response = ""
-        # 👇 CRITICAL FIX: req.language is finally passed to ask_veda_stream
         for chunk in ask_veda_stream(req.user_email, req.question, req.subject, chat_history, req.language):
             full_response += chunk
             yield chunk
@@ -278,11 +300,11 @@ def generate_tool(req: ToolReq):
     if req.tool_type == "quiz":
         prompt = f"""You are Veda, a human teacher. Start an interactive quiz based on the notes below. 
         CRITICAL INSTRUCTIONS:
-        1. Generate EXACTLY ONE multiple-choice question.
-        2. Provide the question and options A, B, C, and D.
-        3. DO NOT output more than one question.
-        4. DO NOT provide the answer key or tell the student the correct answer yet. 
-        5. You MUST write the question and all options entirely in {req.language}.
+1. Generate EXACTLY ONE multiple-choice question.
+2. Provide the question and options A, B, C, and D.
+3. DO NOT output more than one question.
+4. DO NOT provide the answer key or tell the student the correct answer yet. 
+5. You MUST write the question and all options entirely in {req.language}.
         
         Notes:
         {subject_text[:30000]}"""

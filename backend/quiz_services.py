@@ -1,11 +1,11 @@
 import os
 import json
-from typing import List
+from typing import List, Optional, Dict
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
-from db_services import get_supabase, get_subject_text,get_embedding
+from db_services import get_supabase, get_subject_text, get_embedding
 from datetime import datetime, timezone
 
 router = APIRouter(prefix="/api/quiz", tags=["Quiz"])
@@ -18,6 +18,7 @@ class ProactiveQuizRequest(BaseModel):
     user_email: str          
     workspace_id: str     
     language: str = "English"
+    recent_messages: Optional[List[Dict[str, str]]] = []
 
 # Pydantic Schemas
 class QuizRequest(BaseModel):
@@ -68,11 +69,11 @@ async def generate_quiz_question(request: QuizRequest):
         {rag_context[:30000]}
         
         Constraints:
-        1. Generate EXACTLY ONE multiple-choice question testing the source material.
-        2. DO NOT test any of these previously tested concepts: {concepts_tested}
-        3. DO NOT repeat or substantially rephrase any of these previous questions: {previous_questions}
-        4. Provide exactly 4 options.
-        5. CRITICAL: The text for the question, options, and correct_answer MUST be translated and written in {request.language}.
+1. Generate EXACTLY ONE multiple-choice question testing the source material.
+2. DO NOT test any of these previously tested concepts: {concepts_tested}
+3. DO NOT repeat or substantially rephrase any of these previous questions: {previous_questions}
+4. Provide exactly 4 options.
+5. CRITICAL: The text for the question, options, and correct_answer MUST be translated and written in {request.language}.
         
         Return ONLY a raw JSON object matching this exact structure (You MUST keep the dictionary keys in English!):
         {{
@@ -93,7 +94,7 @@ async def generate_quiz_question(request: QuizRequest):
             )
         )
         
-        # 👇 THE FIX: Strip hidden markdown backticks before loading JSON
+        # Strip hidden markdown backticks before loading JSON
         raw_text = response.text.strip()
         if raw_text.startswith("```json"):
             raw_text = raw_text[7:-3].strip()
@@ -124,7 +125,7 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
     try:
         supabase = get_supabase()
 
-        # 1. Find the highest priority concept
+        # 1. Find the highest priority concept (never tested or least recently tested)
         concept_res = supabase.table('concept_mastery').select('*') \
             .eq('user_email', request.user_email) \
             .eq('workspace_id', request.workspace_id) \
@@ -137,21 +138,34 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         target_concept = concept_res.data[0]
         concept_name = target_concept['concept_name']
 
-        # 2. Targeted Vector Search
-        concept_embedding = get_embedding(concept_name)
+        # 2. Build RAG search query using recent chat context + priority concept
+        # This anchors retrieval to what the user is actively studying while staying grounded in uploaded notes
+        recent_user_turns = [
+            msg.get("content", "").strip()
+            for msg in (request.recent_messages or [])[-4:]
+            if msg.get("role") == "user" and msg.get("content")
+        ]
+        if recent_user_turns:
+            chat_topic = " ".join(recent_user_turns)[:400]
+            rag_query = f"{concept_name}. Recent study discussion: {chat_topic}"
+        else:
+            rag_query = concept_name
+
+        # 3. Targeted Vector Search against user's uploaded workspace documents
+        query_embedding = get_embedding(rag_query)
         docs_res = supabase.rpc("match_veda_documents", {
-            "query_embedding": concept_embedding,
+            "query_embedding": query_embedding,
             "match_email": request.user_email,
             "match_subject": request.workspace_id,
-            "match_count": 2 
+            "match_count": 3
         }).execute()
 
         if not docs_res.data:
-            return {"status": "skip", "message": "Concept text not found."}
+            return {"status": "skip", "message": "Concept text not found in workspace documents."}
 
         context = "\n\n".join([doc['content'] for doc in docs_res.data])
 
-        # 👇 NEW: Fetch previous questions to prevent duplicates!
+        # 4. Fetch previous questions to prevent duplicates
         session_response = supabase.table('quiz_sessions').select('*') \
             .eq('user_id', request.user_email) \
             .eq('workspace_id', request.workspace_id) \
@@ -165,7 +179,6 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
             session_id = session_data['id']
             previous_questions = session_data.get('previous_questions', []) or []
         else:
-            # Create a session if it doesn't exist so proactive questions can be tracked
             new_session = supabase.table('quiz_sessions').insert({
                 'user_id': request.user_email,
                 'workspace_id': request.workspace_id
@@ -173,18 +186,19 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
             if new_session.data:
                 session_id = new_session.data[0]['id']
 
-        # 3. Generate a hyper-focused question
+        # 5. Generate a hyper-focused question grounded strictly in the retrieved chunks
         prompt = f"""
-        You are an expert tutor. Create a multiple-choice question testing the specific concept: '{concept_name}'.
+        You are an expert tutor. Create a multiple-choice question grounded ONLY in the Source Material below, focusing on the concept '{concept_name}' (and connecting to the student's recent discussion if supported by the Source Material).
         
         Source Material:
         {context}
         
         Constraints:
-        1. Generate EXACTLY ONE multiple-choice question.
-        2. DO NOT test, repeat, or substantially rephrase ANY of these previously asked questions: {previous_questions}
-        3. Provide exactly 4 options.
-        4. CRITICAL: The question, options, and correct_answer MUST be in {request.language}.
+1. Generate EXACTLY ONE multiple-choice question strictly supported by the Source Material above.
+2. DO NOT invent facts outside the Source Material, even if mentioned in chat.
+3. DO NOT test, repeat, or substantially rephrase ANY of these previously asked questions: {previous_questions}
+4. Provide exactly 4 options.
+5. CRITICAL: The question, options, and correct_answer MUST be in {request.language}.
         
         Return ONLY a raw JSON object matching this exact structure:
         {{
@@ -210,7 +224,7 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         quiz_data['status'] = 'success'
         quiz_data['concept_id'] = target_concept['id'] 
         
-        # 👇 NEW: Save this new question to Veda's memory so she doesn't ask it again tomorrow!
+        # 6. Save this new question to Veda's memory so she doesn't ask it again
         if session_id:
             new_questions = previous_questions + [quiz_data['question']]
             supabase.table('quiz_sessions').update({

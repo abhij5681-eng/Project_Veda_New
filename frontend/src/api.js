@@ -8,6 +8,8 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Your working Render Backend API Base
 const API_BASE = "https://project-veda-new.onrender.com/api";
 
+const ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
+
 export async function loginUser(email, password) {
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
@@ -30,8 +32,9 @@ export async function getInventory(userEmail) {
 }
 
 export async function uploadFile(userEmail, subject, file) {
-  if (!file.name.toLowerCase().endsWith('.pdf')) {
-    throw new Error("Currently, Veda only supports PDF files. Please upload a PDF document!");
+  const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+  if (!ALLOWED_UPLOAD_EXTENSIONS.includes(ext)) {
+    throw new Error(`Unsupported file format (${ext}). Allowed: PDF, PPTX, DOCX, TXT, MD, PNG, JPG, WEBP.`);
   }
 
   const formData = new FormData();
@@ -63,8 +66,7 @@ export async function getChatHistory(userEmail, subject) {
   return res.json();
 }
 
-// 👇 UPDATED: Added language parameter and payload
-export async function streamVedaChat(userEmail, subject, question, onChunk, language="English") {
+export async function streamVedaChat(userEmail, subject, question, onChunk, language = "English") {
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -82,8 +84,7 @@ export async function streamVedaChat(userEmail, subject, question, onChunk, lang
   }
 }
 
-// 👇 UPDATED: Added language parameter and payload
-export async function generateToolStream(userEmail, subject, toolType, onChunk, language="English") {
+export async function generateToolStream(userEmail, subject, toolType, onChunk, language = "English") {
   const response = await fetch(`${API_BASE}/tools/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -176,7 +177,6 @@ export async function getUserPreferences(email) {
   }
 }
 
-// Replace your existing updateUserPreferences with this:
 export async function updateUserPreferences(email, preferences) {
   if (!email) return;
   try {
@@ -194,8 +194,7 @@ export async function updateUserPreferences(email, preferences) {
   }
 }
 
-// 👇 UPDATED: Changed localhost:8000 to API_BASE and added language
-export const generateQuizQuestion = async (userEmail, activeSubject, language="English") => {
+export const generateQuizQuestion = async (userEmail, activeSubject, language = "English") => {
   const response = await fetch(`${API_BASE}/quiz/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -205,11 +204,16 @@ export const generateQuizQuestion = async (userEmail, activeSubject, language="E
   return await response.json();
 };
 
-export const fetchProactiveQuestion = async (userEmail, activeSubject, language = "English") => {
+export const fetchProactiveQuestion = async (userEmail, activeSubject, language = "English", recentMessages = []) => {
   const response = await fetch(`${API_BASE}/quiz/proactive`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ user_email: userEmail, workspace_id: activeSubject, language })
+    body: JSON.stringify({
+      user_email: userEmail,
+      workspace_id: activeSubject,
+      language,
+      recent_messages: recentMessages
+    })
   });
   if (!response.ok) throw new Error("Failed to fetch background question");
   return await response.json();

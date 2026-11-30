@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
 import { uploadFile, deleteFile, deleteWorkspace } from '../api';
-import { BookOpen, Plus, LogOut, UploadCloud, Library, Trash2, FileText, Info, X, Settings } from 'lucide-react';
+import { BookOpen, Plus, LogOut, UploadCloud, Library, Trash2, FileText, Image as ImageIcon, Presentation, Info, X, Settings } from 'lucide-react';
+
+const ALLOWED_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
 
 export default function Sidebar({ userEmail, inventory, activeSubject, setActiveSubject, refreshInventory, onLogout, isMobile, onClose, onOpenSettings, workspaceColor }) {
   const [newSubject, setNewSubject] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
   const [hiddenFiles, setHiddenFiles] = useState([]);
-  
-  // 💥 NEW: Drag-and-Drop visual state
   const [isDragging, setIsDragging] = useState(false);
   
   const subjects = Object.keys(inventory || {});
@@ -23,11 +23,39 @@ export default function Sidebar({ userEmail, inventory, activeSubject, setActive
     }
   };
 
-const processFiles = async (filesArray) => {
+  const getFileIcon = (filename) => {
+    const lower = filename.toLowerCase();
+    if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) {
+      return <ImageIcon size={14} color={workspaceColor} style={{ flexShrink: 0 }} />;
+    }
+    if (lower.endsWith('.pptx')) {
+      return <Presentation size={14} color={workspaceColor} style={{ flexShrink: 0 }} />;
+    }
+    return <FileText size={14} color={workspaceColor} style={{ flexShrink: 0 }} />;
+  };
+
+  const processFiles = async (filesArray) => {
     if (filesArray.length === 0 || !activeSubject) return;
-    
+
+    // Validate extensions client-side first
+    const invalidFile = filesArray.find(file => {
+      const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+      return !ALLOWED_EXTENSIONS.includes(ext);
+    });
+
+    if (invalidFile) {
+      setUploadStatus(`❌ Unsupported format: ${invalidFile.name}`);
+      setTimeout(() => setUploadStatus(''), 4000);
+      return;
+    }
+
+    const hasImages = filesArray.some(f => /\.(png|jpe?g|webp)$/i.test(f.name));
     setUploading(true);
-    setUploadStatus(`🔮 Memorizing ${filesArray.length} file(s)...`);
+    setUploadStatus(
+      hasImages 
+        ? `👁️ Analyzing visual notes & memorizing ${filesArray.length} file(s)...` 
+        : `🔮 Memorizing ${filesArray.length} file(s)...`
+    );
     
     try {
       for (const file of filesArray) {
@@ -36,17 +64,12 @@ const processFiles = async (filesArray) => {
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
       await refreshInventory();
-      setUploadStatus('✨ All texts mastered!');
+      setUploadStatus('✨ All study materials mastered!');
     } catch (err) { 
-      // 💥 NEW: Conditional check for the polite PDF message
-      if (err.message && err.message.includes("Veda only supports PDF")) {
-        setUploadStatus(`❌ ${err.message}`);
-      } else {
-        setUploadStatus('❌ Failed to upload some files.'); 
-      }
+      setUploadStatus(`❌ ${err.message || 'Failed to upload some files.'}`);
     } finally { 
       setUploading(false); 
-      setTimeout(() => setUploadStatus(''), 3000);
+      setTimeout(() => setUploadStatus(''), 3500);
     }
   };
 
@@ -56,7 +79,6 @@ const processFiles = async (filesArray) => {
     e.target.value = null;
   };
 
-  // 💥 NEW: Drop Handlers
   const handleDragOver = (e) => {
     e.preventDefault();
     setIsDragging(true);
@@ -78,10 +100,7 @@ const processFiles = async (filesArray) => {
       setHiddenFiles(prev => [...prev, filename]);
       try {
         await deleteFile(userEmail, activeSubject, filename);
-        
-        // Give the backend a tiny moment to delete the file from storage
         await new Promise((resolve) => setTimeout(resolve, 500)); 
-        
         await refreshInventory();
       } catch (err) {
         alert("Failed to delete the file.");
@@ -108,7 +127,6 @@ const processFiles = async (filesArray) => {
     <div style={{ width: '280px', backgroundColor: 'var(--bg-panel)', borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column', height: '100vh' }}>
       
       <div style={{ padding: '1.5rem', borderBottom: '1px solid var(--border)' }}>
-        
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0, fontWeight: '600' }}>
             <Library size={20} color="var(--text-main)"/> Project Veda
@@ -125,7 +143,7 @@ const processFiles = async (filesArray) => {
             <Info size={14} /> Who is Veda?
           </p>
           <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: '1.4', margin: 0 }}>
-            Your personal, context-aware AI tutor. Veda learns strictly from your uploaded notes and provides exact citations.
+            Your personal, context-aware AI tutor. Veda learns strictly from your uploaded documents, slides, and diagrams.
           </p>
         </div>
 
@@ -205,7 +223,7 @@ const processFiles = async (filesArray) => {
             {activeFiles.map(file => (
               <div key={file} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-panel)', padding: '0.5rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem', border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', overflow: 'hidden' }}>
-                  <FileText size={14} color={workspaceColor} />
+                  {getFileIcon(file)}
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }} title={file}>{file}</span>
                 </div>
                 <button onClick={() => handleDeleteFile(file)} style={{ padding: '0.25rem', background: 'transparent', color: 'var(--danger)', height: 'auto' }}>
@@ -215,7 +233,6 @@ const processFiles = async (filesArray) => {
             ))}
           </div>
 
-          {/* 💥 NEW: Interactive Drag-and-Drop Zone */}
           <div 
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -231,14 +248,16 @@ const processFiles = async (filesArray) => {
             }}
           >
             <UploadCloud size={22} color={isDragging ? workspaceColor : 'var(--text-muted)'} style={{ marginBottom: '0.4rem' }} />
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-main)', marginBottom: '0.25rem', fontWeight: '500' }}>
-              {isDragging ? "Drop files here!" : "Drag & drop files"}
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-main)', marginBottom: '0.2rem', fontWeight: '500' }}>
+              {isDragging ? "Drop study files here!" : "Drag & drop notes or slides"}
             </p>
-            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>or click to browse</p>
+            <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '0.65rem' }}>
+              PDF, PPTX, DOCX, TXT, MD, PNG, JPG
+            </p>
             
             <input 
               type="file" 
-              accept=".pdf" 
+              accept=".pdf,.pptx,.docx,.txt,.md,.png,.jpg,.jpeg,.webp" 
               multiple 
               onChange={handleFileUpload} 
               disabled={uploading} 

@@ -11,3 +11,6 @@ pillow
 PyPDF2
 requests
 pydantic
+python-docx
+python-pptx
+pypdf

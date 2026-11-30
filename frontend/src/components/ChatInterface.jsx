@@ -40,27 +40,64 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [editValue, setEditValue] = useState('');
 
   const messagesEndRef = useRef(null);
+  const readingBufferRef = useRef(null);
   
   const [proactiveCache, setProactiveCache] = useState(null);
   const [messageCountSinceCheckIn, setMessageCountSinceCheckIn] = useState(0);
-  
-  // Track the last time a quiz was shown
   const [lastQuizTime, setLastQuizTime] = useState(Date.now());
-  
+
+  const storageKey = userEmail && activeSubject ? `veda_proactive_${userEmail}_${activeSubject}` : null;
+
+  // Clear any pending reading-buffer popup timer
+  const clearReadingBuffer = () => {
+    if (readingBufferRef.current) {
+      clearTimeout(readingBufferRef.current);
+      readingBufferRef.current = null;
+    }
+  };
+
+  // Restore proactive state from sessionStorage when switching workspaces or refreshing
   useEffect(() => {
+    clearReadingBuffer();
     if (activeSubject && userEmail) {
       getChatHistory(userEmail, activeSubject).then(setMessages);
       closeQuiz(); 
       setEditingIndex(null);
 
-      // Silently pre-fetch a question in the background right on startup
-      setProactiveCache(null);
-      setMessageCountSinceCheckIn(0);
-      fetchProactiveQuestion(userEmail, activeSubject, language)
-        .then(data => { if (data.status === 'success') setProactiveCache(data); })
-        .catch(err => console.log("Background pre-fetch idle:", err));
+      try {
+        const saved = sessionStorage.getItem(storageKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          setProactiveCache(parsed.proactiveCache || null);
+          setMessageCountSinceCheckIn(parsed.messageCountSinceCheckIn || 0);
+          setLastQuizTime(parsed.lastQuizTime || Date.now());
+        } else {
+          setProactiveCache(null);
+          setMessageCountSinceCheckIn(0);
+          setLastQuizTime(Date.now());
+        }
+      } catch {
+        setProactiveCache(null);
+        setMessageCountSinceCheckIn(0);
+        setLastQuizTime(Date.now());
+      }
     }
-  }, [activeSubject, userEmail, language]);
+    return () => clearReadingBuffer();
+  }, [activeSubject, userEmail]);
+
+  // Persist proactive engine state across browser refreshes
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify({
+        proactiveCache,
+        messageCountSinceCheckIn,
+        lastQuizTime
+      }));
+    } catch (e) {
+      console.warn("sessionStorage sync skipped:", e);
+    }
+  }, [storageKey, proactiveCache, messageCountSinceCheckIn, lastQuizTime]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
@@ -85,6 +122,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     const userQ = overrideText || input;
     if (!userQ.trim() || !activeSubject) return;
     
+    // User is actively chatting; cancel any pending reading-buffer popup
+    clearReadingBuffer();
     if (!overrideText) setInput('');
 
     setMessages((prev) => [...prev, { role: 'user', content: userQ }, { role: 'assistant', content: '' }]);
@@ -99,30 +138,34 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         });
       }, language);
       
-      // Track activity count after a successful chat stream
       const nextCount = messageCountSinceCheckIn + 1;
       setMessageCountSinceCheckIn(nextCount);
 
-      // PROACTIVE ENGINE EVALUATION:
+      // 1. Trigger silent pre-fetch on Message #2 with recent chat context
+      if (nextCount === 2 && !proactiveCache) {
+        const recentContext = [...messages, { role: 'user', content: userQ }].slice(-4);
+        fetchProactiveQuestion(userEmail, activeSubject, language, recentContext)
+          .then(data => { if (data.status === 'success') setProactiveCache(data); })
+          .catch(err => console.log("Background pre-fetch idle:", err));
+      }
+
+      // 2. Dual-gatekeeper check + 10-second post-response reading buffer
       const minutesSinceLastQuiz = (Date.now() - lastQuizTime) / 1000 / 60;
 
-      // Veda only interrupts IF:
-      // 1. She has a question ready in the cache
-      // 2. You've sent at least 3 messages
-      // 3. It has been at least 3 minutes since the last check-in
       if (proactiveCache && nextCount >= 3 && minutesSinceLastQuiz >= 3) {
-        setQuizData(proactiveCache);
-        setIsQuizOpen(true);
-        
-        // Reset the clock and counters
-        setLastQuizTime(Date.now());
-        setProactiveCache(null);
-        setMessageCountSinceCheckIn(0);
-
-        // Queue up the next one
-        fetchProactiveQuestion(userEmail, activeSubject, language)
-          .then(data => { if (data.status === 'success') setProactiveCache(data); })
-          .catch(err => console.log(err));
+        const queuedQuestion = proactiveCache;
+        clearReadingBuffer();
+        readingBufferRef.current = setTimeout(() => {
+          setQuizData(queuedQuestion);
+          setSelectedOption(null);
+          setIsQuizOpen(true);
+          
+          // Reset counters & clear used cache
+          setLastQuizTime(Date.now());
+          setProactiveCache(null);
+          setMessageCountSinceCheckIn(0);
+          readingBufferRef.current = null;
+        }, 10000); // 10-second reading buffer so user finishes reading the response first
       }
     } catch (error) {
       setMessages((prev) => {
@@ -169,6 +212,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   };
 
   const openQuiz = () => {
+    clearReadingBuffer();
     setIsQuizOpen(true);
     if (!quizData) fetchNewQuizQuestion();
   };
@@ -179,12 +223,23 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     setSelectedOption(null);
   };
 
+  // True "Later" deferral: re-queue unanswered question instead of discarding it
+  const handleDeferQuiz = () => {
+    if (quizData && !selectedOption) {
+      setProactiveCache(quizData);
+      setMessageCountSinceCheckIn(0);
+      setLastQuizTime(Date.now());
+    }
+    closeQuiz();
+  };
+
   const handleTool = async (toolType) => {
     if (toolType === 'quiz') {
       openQuiz();
       return;
     }
     
+    clearReadingBuffer();
     setLoading(true);
     setMessages((prev) => [...prev, { role: 'user', content: "Please generate a summary study guide." }, { role: 'assistant', content: '' }]);
     
@@ -231,7 +286,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '600px', borderRadius: '12px', border: `1px solid var(--border)`, padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
             
-            {/* NEW HEADER ADDED HERE */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                 <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -241,8 +295,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                   You've been studying for a while. Let's do a quick memory check!
                 </span>
               </div>
-              <button onClick={closeQuiz} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
-                Later <X size={16} />
+              <button onClick={handleDeferQuiz} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
+                {selectedOption ? 'Close' : 'Later'} <X size={16} />
               </button>
             </div>
 
@@ -288,7 +342,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                         key={idx}
                         onClick={() => {
                           setSelectedOption(opt);
-                          // Tell Veda's brain if we got it right!
                           if (quizData.concept_id) {
                             const isCorrect = (opt === quizData.correct_answer);
                             updateConceptMastery(quizData.concept_id, isCorrect);
@@ -416,7 +469,10 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           <input 
             style={{ flex: 1, padding: '1rem 1.25rem', fontSize: '1rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--border)', borderRadius: '8px', outline: 'none' }} 
             value={input} 
-            onChange={(e) => setInput(e.target.value)} 
+            onChange={(e) => {
+              setInput(e.target.value);
+              clearReadingBuffer();
+            }} 
             onKeyDown={(e) => e.key === 'Enter' && handleSend()}
             placeholder={`Ask Veda...`}
             disabled={loading}
