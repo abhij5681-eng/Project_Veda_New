@@ -10,6 +10,7 @@ from google.genai import types
 client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
 SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".docx", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp"}
+VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 
 def _extract_pdf(file_bytes: bytes) -> str:
@@ -56,7 +57,6 @@ def _extract_pptx(file_bytes: bytes) -> str:
         slide_parts = [header]
 
         for shape in slide.shapes:
-            # Skip title shape since we already captured it in the header
             if shape == slide.shapes.title:
                 continue
 
@@ -72,7 +72,6 @@ def _extract_pptx(file_bytes: bytes) -> str:
                     if any(cells):
                         slide_parts.append(" | ".join(cells))
 
-        # Extract professor/presenter speaker notes if present
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
             notes = slide.notes_slide.notes_text_frame.text.strip()
             if notes:
@@ -92,15 +91,26 @@ def _extract_image_with_gemini(file_bytes: bytes, mime_type: str, filename: str)
         "relationships, and key takeaways clearly so a student can study and be quizzed on it."
     )
 
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=[
-            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-            prompt,
-        ],
-    )
-    extracted = (response.text or "").strip()
-    return f"[Visual Study Material: {filename}]\n{extracted}" if extracted else ""
+    last_error = None
+    for model_name in VISION_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+                    prompt,
+                ],
+            )
+            extracted = (response.text or "").strip()
+            if extracted:
+                return f"[Visual Study Material: {filename}]\n{extracted}"
+        except Exception as e:
+            print(f"Vision extraction failed on {model_name}, trying next fallback: {e}")
+            last_error = e
+
+    if last_error:
+        raise last_error
+    return ""
 
 
 def extract_text_from_upload(file_bytes: bytes, filename: str, content_type: str = "") -> str:
