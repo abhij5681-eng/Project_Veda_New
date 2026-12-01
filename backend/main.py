@@ -1,4 +1,6 @@
+import io
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from dotenv import load_dotenv
@@ -9,6 +11,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from gtts import gTTS
 
 from db_services import (
     delete_workspace,
@@ -85,6 +88,40 @@ class PreferencesReq(BaseModel):
     email: str
     chat_color: str
     language: str 
+
+class TtsReq(BaseModel):
+    text: str
+    language: str = "English"
+
+TTS_LANGUAGE_MAP = {
+    "English": "en",
+    "Spanish": "es",
+    "French": "fr",
+    "German": "de",
+    "Arabic": "ar",
+    "Mandarin": "zh-CN",
+    "Japanese": "ja",
+    "Hindi": "hi",
+    "Bengali": "bn",
+    "Marathi": "mr",
+    "Telugu": "te",
+    "Tamil": "ta",
+    "Gujarati": "gu",
+    "Urdu": "ur",
+    "Kannada": "kn",
+    "Odia": "or",
+    "Malayalam": "ml",
+    "Punjabi": "pa",
+}
+
+def _clean_text_for_tts(raw_text: str) -> str:
+    # Remove source citations like *(Sources: file.pdf)* so they aren't read aloud
+    text = re.sub(r'\*\(Sources?:.*?\)\*', '', raw_text, flags=re.IGNORECASE)
+    # Strip Markdown formatting characters (*, #, _, `)
+    text = re.sub(r'[*#_`~]+', '', text)
+    # Collapse excessive whitespace/newlines
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
 
 # --- AUTH ENDPOINTS ---
 @app.post("/api/auth/login")
@@ -171,7 +208,6 @@ async def upload_file(
     try:
         contents = await file.read()
 
-        # 1. Extract text/visual descriptions from PDF, PPTX, DOCX, TXT, MD, or Image
         extracted_text = extract_text_from_upload(
             file_bytes=contents,
             filename=file.filename,
@@ -184,13 +220,9 @@ async def upload_file(
                 detail=f"Could not extract readable text from {file.filename}."
             )
 
-        # 2. Chunk the extracted text using your existing raw text chunker
         chunks = process_raw_text(extracted_text)
-
-        # 3. Upload original file to Supabase Storage
         upload_to_supabase_storage(user_email, subject, file.filename, contents)
         
-        # 4. Generate embeddings and store chunks in pgvector
         supabase = get_supabase()
         for chunk in chunks:
             embedding = get_embedding(chunk)
@@ -202,7 +234,6 @@ async def upload_file(
                 "embedding": embedding
             }).execute()
             
-        # 5. Extract and store concepts for proactive check-ins
         try:
             print(f"🧠 Extracting concepts from {file.filename}...")
             full_text = "\n".join(chunks)[:30000]
@@ -319,3 +350,20 @@ def generate_tool(req: ToolReq):
         save_chat_message(req.user_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
+
+@app.post("/api/tts")
+def text_to_speech(req: TtsReq):
+    clean_text = _clean_text_for_tts(req.text)
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="No readable text provided.")
+
+    lang_code = TTS_LANGUAGE_MAP.get(req.language, "en")
+    try:
+        tts = gTTS(text=clean_text, lang=lang_code, slow=False)
+        mp3_fp = io.BytesIO()
+        tts.write_to_fp(mp3_fp)
+        mp3_fp.seek(0)
+        return StreamingResponse(mp3_fp, media_type="audio/mpeg")
+    except Exception as e:
+        print(f"TTS Error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate speech: {str(e)}")

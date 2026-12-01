@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getChatHistory, streamVedaChat, generateToolStream, replaceChatHistory, generateQuizQuestion, fetchProactiveQuestion, updateConceptMastery } from '../api';
-import { Send, ScrollText, FileQuestion, Pencil, Sparkles, Menu, X } from 'lucide-react';
+import { getChatHistory, streamVedaChat, generateToolStream, replaceChatHistory, generateQuizQuestion, fetchProactiveQuestion, updateConceptMastery, fetchTtsAudio } from '../api';
+import { Send, ScrollText, FileQuestion, Pencil, Sparkles, Menu, X, Volume2, Square, Loader2 } from 'lucide-react';
 
 const TypewriterMessage = ({ content, isLast, loading, formatMessage }) => {
   const [displayed, setDisplayed] = useState(content);
@@ -39,6 +39,12 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [editingIndex, setEditingIndex] = useState(null);
   const [editValue, setEditValue] = useState('');
 
+  // TTS Playback States
+  const [playingIndex, setPlayingIndex] = useState(null);
+  const [ttsLoadingIndex, setTtsLoadingIndex] = useState(null);
+  const audioRef = useRef(null);
+  const audioCacheRef = useRef({});
+
   const messagesEndRef = useRef(null);
   const readingBufferRef = useRef(null);
   
@@ -48,7 +54,55 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
   const storageKey = userEmail && activeSubject ? `veda_proactive_${userEmail}_${activeSubject}` : null;
 
-  // Clear any pending reading-buffer popup timer
+  const stopAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setPlayingIndex(null);
+    setTtsLoadingIndex(null);
+  };
+
+  const handleToggleSpeech = async (index, text) => {
+    // If clicking the currently playing message, stop it
+    if (playingIndex === index) {
+      stopAudio();
+      return;
+    }
+
+    stopAudio();
+    const cacheKey = `${language}_${index}_${text.slice(0, 40)}`;
+
+    try {
+      let audioUrl = audioCacheRef.current[cacheKey];
+      if (!audioUrl) {
+        setTtsLoadingIndex(index);
+        audioUrl = await fetchTtsAudio(text, language);
+        audioCacheRef.current[cacheKey] = audioUrl;
+      }
+
+      const audio = new Audio(audioUrl);
+      audioRef.current = audio;
+      setTtsLoadingIndex(null);
+      setPlayingIndex(index);
+
+      audio.onended = () => {
+        setPlayingIndex(null);
+        audioRef.current = null;
+      };
+      audio.onerror = () => {
+        setPlayingIndex(null);
+        audioRef.current = null;
+      };
+
+      await audio.play();
+    } catch (err) {
+      console.error("TTS playback error:", err);
+      stopAudio();
+    }
+  };
+
   const clearReadingBuffer = () => {
     if (readingBufferRef.current) {
       clearTimeout(readingBufferRef.current);
@@ -56,9 +110,9 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     }
   };
 
-  // Restore proactive state from sessionStorage when switching workspaces or refreshing
   useEffect(() => {
     clearReadingBuffer();
+    stopAudio();
     if (activeSubject && userEmail) {
       getChatHistory(userEmail, activeSubject).then(setMessages);
       closeQuiz(); 
@@ -82,10 +136,12 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         setLastQuizTime(Date.now());
       }
     }
-    return () => clearReadingBuffer();
+    return () => {
+      clearReadingBuffer();
+      stopAudio();
+    };
   }, [activeSubject, userEmail]);
 
-  // Persist proactive engine state across browser refreshes
   useEffect(() => {
     if (!storageKey) return;
     try {
@@ -122,8 +178,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     const userQ = overrideText || input;
     if (!userQ.trim() || !activeSubject) return;
     
-    // User is actively chatting; cancel any pending reading-buffer popup
     clearReadingBuffer();
+    stopAudio();
     if (!overrideText) setInput('');
 
     setMessages((prev) => [...prev, { role: 'user', content: userQ }, { role: 'assistant', content: '' }]);
@@ -141,7 +197,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       const nextCount = messageCountSinceCheckIn + 1;
       setMessageCountSinceCheckIn(nextCount);
 
-      // 1. Trigger silent pre-fetch on Message #2 with recent chat context
       if (nextCount === 2 && !proactiveCache) {
         const recentContext = [...messages, { role: 'user', content: userQ }].slice(-4);
         fetchProactiveQuestion(userEmail, activeSubject, language, recentContext)
@@ -149,7 +204,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           .catch(err => console.log("Background pre-fetch idle:", err));
       }
 
-      // 2. Dual-gatekeeper check + 10-second post-response reading buffer
       const minutesSinceLastQuiz = (Date.now() - lastQuizTime) / 1000 / 60;
 
       if (proactiveCache && nextCount >= 3 && minutesSinceLastQuiz >= 3) {
@@ -160,12 +214,11 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           setSelectedOption(null);
           setIsQuizOpen(true);
           
-          // Reset counters & clear used cache
           setLastQuizTime(Date.now());
           setProactiveCache(null);
           setMessageCountSinceCheckIn(0);
           readingBufferRef.current = null;
-        }, 10000); // 10-second reading buffer so user finishes reading the response first
+        }, 10000);
       }
     } catch (error) {
       setMessages((prev) => {
@@ -213,6 +266,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
   const openQuiz = () => {
     clearReadingBuffer();
+    stopAudio();
     setIsQuizOpen(true);
     if (!quizData) fetchNewQuizQuestion();
   };
@@ -223,7 +277,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     setSelectedOption(null);
   };
 
-  // True "Later" deferral: re-queue unanswered question instead of discarding it
   const handleDeferQuiz = () => {
     if (quizData && !selectedOption) {
       setProactiveCache(quizData);
@@ -240,6 +293,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     }
     
     clearReadingBuffer();
+    stopAudio();
     setLoading(true);
     setMessages((prev) => [...prev, { role: 'user', content: "Please generate a summary study guide." }, { role: 'assistant', content: '' }]);
     
@@ -450,13 +504,46 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 </div>
               )
             ) : (
-              <div className="chat-bubble chat-veda">
-                <TypewriterMessage 
-                  content={m.content} 
-                  isLast={i === messages.length - 1} 
-                  loading={loading} 
-                  formatMessage={formatMessage} 
-                />
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.35rem', maxWidth: '80%' }}>
+                <div className="chat-bubble chat-veda" style={{ maxWidth: '100%' }}>
+                  <TypewriterMessage 
+                    content={m.content} 
+                    isLast={i === messages.length - 1} 
+                    loading={loading} 
+                    formatMessage={formatMessage} 
+                  />
+                </div>
+                {m.content && !(i === messages.length - 1 && loading) && (
+                  <button
+                    onClick={() => handleToggleSpeech(i, m.content)}
+                    disabled={ttsLoadingIndex === i}
+                    title={playingIndex === i ? "Stop reading" : "Read aloud"}
+                    style={{
+                      background: 'transparent',
+                      color: playingIndex === i ? chatColor : 'var(--text-muted)',
+                      fontSize: '0.75rem',
+                      padding: '0.15rem 0.25rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.3rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {ttsLoadingIndex === i ? (
+                      <>
+                        <Loader2 size={13} /> Loading audio...
+                      </>
+                    ) : playingIndex === i ? (
+                      <>
+                        <Square size={12} /> Stop
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 size={14} /> Listen
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             )}
           </div>
