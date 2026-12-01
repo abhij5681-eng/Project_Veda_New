@@ -230,3 +230,14 @@ export const updateConceptMastery = async (conceptId, isCorrect) => {
     console.error("Failed to update Veda's memory:", error);
   }
 };
+
+export const fetchTtsAudio = async (text, language = "English") => {
+  const response = await fetch(`${API_BASE}/tts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, language })
+  });
+  if (!response.ok) throw new Error("Failed to generate audio");
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+};
