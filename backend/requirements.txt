@@ -14,4 +14,4 @@ pydantic
 python-docx
 python-pptx
 pypdf
-gTTS
+edge-tts

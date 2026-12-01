@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from gtts import gTTS
+import edge_tts
 
 from db_services import (
     delete_workspace,
@@ -93,35 +93,63 @@ class TtsReq(BaseModel):
     text: str
     language: str = "English"
 
-TTS_LANGUAGE_MAP = {
-    "English": "en",
-    "Spanish": "es",
-    "French": "fr",
-    "German": "de",
-    "Arabic": "ar",
-    "Mandarin": "zh-CN",
-    "Japanese": "ja",
-    "Hindi": "hi",
-    "Bengali": "bn",
-    "Marathi": "mr",
-    "Telugu": "te",
-    "Tamil": "ta",
-    "Gujarati": "gu",
-    "Urdu": "ur",
-    "Kannada": "kn",
-    "Odia": "or",
-    "Malayalam": "ml",
-    "Punjabi": "pa",
+TTS_VOICE_MAP = {
+    "English": "en-IN-NeerjaNeural",      # Natural Indian English neural voice (or "en-US-AriaNeural")
+    "Spanish": "es-ES-ElviraNeural",
+    "French": "fr-FR-DeniseNeural",
+    "German": "de-DE-KatjaNeural",
+    "Arabic": "ar-SA-ZariyahNeural",
+    "Mandarin": "zh-CN-XiaoxiaoNeural",
+    "Japanese": "ja-JP-NanamiNeural",
+    "Hindi": "hi-IN-SwaraNeural",
+    "Bengali": "bn-IN-TanishaaNeural",
+    "Marathi": "mr-IN-AarohiNeural",
+    "Telugu": "te-IN-ShrutiNeural",
+    "Tamil": "ta-IN-PallaviNeural",
+    "Gujarati": "gu-IN-DhwaniNeural",
+    "Urdu": "ur-PK-UzmaNeural",
+    "Kannada": "kn-IN-SapnaNeural",
+    "Odia": "or-IN-SubhasiniNeural",
+    "Malayalam": "ml-IN-SobhanaNeural",
+    "Punjabi": "pa-IN-GurpreetNeural",
 }
 
 def _clean_text_for_tts(raw_text: str) -> str:
-    # Remove source citations like *(Sources: file.pdf)* so they aren't read aloud
+    # 1. Remove source citations like *(Sources: file.pdf)*
     text = re.sub(r'\*\(Sources?:.*?\)\*', '', raw_text, flags=re.IGNORECASE)
-    # Strip Markdown formatting characters (*, #, _, `)
+    # 2. Strip Markdown formatting symbols (*, #, _, `)
     text = re.sub(r'[*#_`~]+', '', text)
-    # Collapse excessive whitespace/newlines
-    text = re.sub(r'\s+', ' ', text).strip()
-    return text
+    # 3. Turn numbered/bullet list prefixes into clean pauses
+    text = re.sub(r'^\s*[-•]\s+', '', text, flags=re.MULTILINE)
+    # 4. Ensure newlines after headings or bullet points end with punctuation so neural TTS pauses properly
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line[-1] not in ".!?।؟。":
+            line += "."
+        lines.append(line)
+    return " ".join(lines)
+
+@app.post("/api/tts")
+async def text_to_speech(req: TtsReq):
+    clean_text = _clean_text_for_tts(req.text)
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="No readable text provided.")
+
+    voice = TTS_VOICE_MAP.get(req.language, "en-IN-NeerjaNeural")
+    try:
+        communicate = edge_tts.Communicate(clean_text, voice)
+        mp3_fp = io.BytesIO()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                mp3_fp.write(chunk["data"])
+        mp3_fp.seek(0)
+        return StreamingResponse(mp3_fp, media_type="audio/mpeg")
+    except Exception as e:
+        print(f"TTS Error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate speech: {str(e)}")
 
 # --- AUTH ENDPOINTS ---
 @app.post("/api/auth/login")
