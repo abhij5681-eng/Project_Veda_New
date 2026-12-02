@@ -34,6 +34,46 @@ class QuizResponse(BaseModel):
     correct_answer: str
     concept_tested: str
 
+@router.get("/mastery")
+async def get_concept_mastery(user_email: str, workspace_id: str):
+    """Fetches per-concept mastery stats and overall summary for the Learner Dashboard."""
+    try:
+        supabase = get_supabase()
+        res = supabase.table('concept_mastery').select('*') \
+            .eq('user_email', user_email) \
+            .eq('workspace_id', workspace_id) \
+            .order('last_tested_at', desc=True, nullsfirst=False) \
+            .execute()
+
+        concepts = res.data or []
+        total_concepts = len(concepts)
+        strong_count = sum(1 for c in concepts if c.get('status') == 'Strong')
+        moderate_count = sum(1 for c in concepts if c.get('status') == 'Moderate')
+        weak_count = sum(1 for c in concepts if c.get('status') == 'Weak')
+        untested_count = sum(1 for c in concepts if c.get('status') not in {'Strong', 'Moderate', 'Weak'})
+
+        total_attempts = sum(c.get('total_attempts', 0) for c in concepts)
+        total_correct = sum(c.get('correct_count', 0) for c in concepts)
+        overall_accuracy = round((total_correct / total_attempts) * 100) if total_attempts > 0 else 0
+
+        return {
+            "status": "success",
+            "summary": {
+                "total_concepts": total_concepts,
+                "strong": strong_count,
+                "moderate": moderate_count,
+                "weak": weak_count,
+                "untested": untested_count,
+                "total_attempts": total_attempts,
+                "total_correct": total_correct,
+                "overall_accuracy": overall_accuracy,
+            },
+            "concepts": concepts
+        }
+    except Exception as e:
+        print(f"Fetch Mastery Error: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch mastery data: {str(e)}")
+
 @router.post("/generate", response_model=QuizResponse)
 async def generate_quiz_question(request: QuizRequest):
     try:
@@ -126,18 +166,24 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
     try:
         supabase = get_supabase()
 
-        # 1. Find the highest priority concept (never tested or least recently tested)
+        # 1. Fetch workspace concepts and prioritize Weak -> Untested -> Moderate -> Strong (oldest tested first)
         concept_res = supabase.table('concept_mastery').select('*') \
             .eq('user_email', request.user_email) \
             .eq('workspace_id', request.workspace_id) \
             .order('last_tested_at', desc=False, nullsfirst=True) \
-            .limit(1).execute()
+            .execute()
 
         if not concept_res.data:
             return {"status": "skip", "message": "No concepts extracted yet."}
 
-        target_concept = concept_res.data[0]
+        priority_rank = {"Weak": 0, "Untested": 1, "Moderate": 2, "Strong": 3}
+        sorted_concepts = sorted(
+            concept_res.data,
+            key=lambda c: priority_rank.get(c.get('status') or "Untested", 1)
+        )
+        target_concept = sorted_concepts[0]
         concept_name = target_concept['concept_name']
+        concept_status = target_concept.get('status') or "Untested"
 
         # 2. Build RAG search query using recent chat context + priority concept
         recent_user_turns = [
@@ -180,9 +226,19 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
                 'workspace_id': request.workspace_id
             }).execute()
 
-        # 5. Generate a hyper-focused question grounded strictly in the retrieved chunks
+        # 5. Adaptive difficulty hint based on current mastery status
+        difficulty_guidance = (
+            "The student previously struggled with this concept (Weak mastery). Ask a clear, foundational reinforcement question."
+            if concept_status == "Weak"
+            else "The student already shows Strong mastery of this concept. Ask an applied or scenario-based conceptual question."
+            if concept_status == "Strong"
+            else "Ask a clear, moderately challenging conceptual question."
+        )
+
+        # 6. Generate a hyper-focused question grounded strictly in the retrieved chunks
         prompt = f"""
         You are an expert tutor. Create a multiple-choice question grounded ONLY in the Source Material below, focusing on the concept '{concept_name}' (and connecting to the student's recent discussion if supported by the Source Material).
+        {difficulty_guidance}
         
         Source Material:
         {context}

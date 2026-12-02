@@ -1,6 +1,31 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getChatHistory, streamVedaChat, generateToolStream, replaceChatHistory, generateQuizQuestion, fetchProactiveQuestion, updateConceptMastery, fetchTtsAudio } from '../api';
-import { Send, ScrollText, FileQuestion, Pencil, Sparkles, Menu, X, Volume2, Square, Loader2 } from 'lucide-react';
+import {
+  getChatHistory,
+  streamVedaChat,
+  generateToolStream,
+  replaceChatHistory,
+  generateQuizQuestion,
+  fetchProactiveQuestion,
+  updateConceptMastery,
+  fetchConceptMastery,
+  fetchTtsAudio
+} from '../api';
+import {
+  Send,
+  ScrollText,
+  FileQuestion,
+  BarChart3,
+  Pencil,
+  Sparkles,
+  Menu,
+  X,
+  Volume2,
+  Square,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  CircleDashed
+} from 'lucide-react';
 
 const TypewriterMessage = ({ content, isLast, loading, formatMessage }) => {
   const [displayed, setDisplayed] = useState(content);
@@ -35,6 +60,11 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [quizData, setQuizData] = useState(null);
   const [quizLoading, setQuizLoading] = useState(false);
   const [selectedOption, setSelectedOption] = useState(null);
+
+  // Learner Dashboard States
+  const [isDashboardOpen, setIsDashboardOpen] = useState(false);
+  const [dashboardData, setDashboardData] = useState(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
 
   const [editingIndex, setEditingIndex] = useState(null);
   const [editValue, setEditValue] = useState('');
@@ -114,7 +144,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     stopAudio();
     if (activeSubject && userEmail) {
       getChatHistory(userEmail, activeSubject).then(setMessages);
-      closeQuiz(); 
+      closeQuiz();
+      setIsDashboardOpen(false);
       setEditingIndex(null);
 
       try {
@@ -266,6 +297,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const openQuiz = () => {
     clearReadingBuffer();
     stopAudio();
+    setIsDashboardOpen(false);
     setIsQuizOpen(true);
     if (proactiveCache) {
       setQuizData(proactiveCache);
@@ -290,6 +322,41 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       setLastQuizTime(Date.now());
     }
     closeQuiz();
+  };
+
+  const openDashboard = async () => {
+    clearReadingBuffer();
+    stopAudio();
+    setIsDashboardOpen(true);
+    setDashboardLoading(true);
+    try {
+      const data = await fetchConceptMastery(userEmail, activeSubject);
+      setDashboardData(data);
+    } catch (error) {
+      console.error("Dashboard load error:", error);
+      setDashboardData(null);
+    } finally {
+      setDashboardLoading(false);
+    }
+  };
+
+  const handlePracticeAdaptive = async () => {
+    setIsDashboardOpen(false);
+    setIsQuizOpen(true);
+    setQuizLoading(true);
+    setSelectedOption(null);
+    try {
+      const data = await fetchProactiveQuestion(userEmail, activeSubject, language, messages.slice(-4));
+      if (data.status === 'success') {
+        setQuizData(data);
+      } else {
+        await fetchNewQuizQuestion();
+      }
+    } catch {
+      await fetchNewQuizQuestion();
+    } finally {
+      setQuizLoading(false);
+    }
   };
 
   const handleTool = async (toolType) => {
@@ -322,6 +389,19 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     }
   };
 
+  const getStatusBadgeStyle = (status) => {
+    if (status === 'Strong') {
+      return { bg: 'rgba(16, 185, 129, 0.15)', border: '#10b981', color: '#10b981', icon: <CheckCircle2 size={14} /> };
+    }
+    if (status === 'Moderate') {
+      return { bg: 'rgba(245, 158, 11, 0.15)', border: '#f59e0b', color: '#f59e0b', icon: <BarChart3 size={14} /> };
+    }
+    if (status === 'Weak') {
+      return { bg: 'rgba(239, 68, 68, 0.15)', border: '#ef4444', color: '#ef4444', icon: <AlertTriangle size={14} /> };
+    }
+    return { bg: 'rgba(148, 163, 184, 0.12)', border: 'var(--border)', color: 'var(--text-muted)', icon: <CircleDashed size={14} /> };
+  };
+
   if (!activeSubject) {
     return (
       <div style={{ "--primary": chatColor, flex: 1, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg-dark)' }}>
@@ -342,6 +422,115 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   return (
     <div style={{ position: 'relative', "--primary": chatColor, flex: 1, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg-dark)' }}>
       
+      {/* LEARNER DASHBOARD MODAL */}
+      {isDashboardOpen && (
+        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '680px', maxHeight: '85vh', borderRadius: '12px', border: '1px solid var(--border)', padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
+            
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <BarChart3 color={chatColor} size={22} /> Learner Mastery Dashboard
+                </h3>
+                <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                  Workspace: {activeSubject}
+                </span>
+              </div>
+              <button onClick={() => setIsDashboardOpen(false)} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.9rem', padding: '0.4rem 0.6rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                Close <X size={16} />
+              </button>
+            </div>
+
+            {dashboardLoading ? (
+              <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <Loader2 size={24} color={chatColor} />
+                <p style={{ marginTop: '0.75rem' }}>Loading concept mastery breakdown...</p>
+              </div>
+            ) : dashboardData && dashboardData.summary ? (
+              <>
+                {/* Summary KPI Cards */}
+                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '0.75rem' }}>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Overall Accuracy</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: chatColor, marginTop: '0.25rem' }}>
+                      {dashboardData.summary.overall_accuracy}%
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#10b981' }}>Strong</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: '#10b981', marginTop: '0.25rem' }}>
+                      {dashboardData.summary.strong}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#f59e0b' }}>Moderate</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: '#f59e0b', marginTop: '0.25rem' }}>
+                      {dashboardData.summary.moderate}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid rgba(239, 68, 68, 0.35)' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#ef4444' }}>Weak</div>
+                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: '#ef4444', marginTop: '0.25rem' }}>
+                      {dashboardData.summary.weak}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Concept List */}
+                <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingRight: '0.25rem' }}>
+                  {dashboardData.concepts.length === 0 ? (
+                    <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)', background: 'var(--bg-dark)', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                      Upload study notes to extract concepts and start tracking mastery.
+                    </div>
+                  ) : (
+                    dashboardData.concepts.map((c) => {
+                      const badge = getStatusBadgeStyle(c.status);
+                      const attempts = c.total_attempts || 0;
+                      const correct = c.correct_count || 0;
+                      const pct = attempts > 0 ? Math.round((correct / attempts) * 100) : 0;
+
+                      return (
+                        <div key={c.id} style={{ background: 'var(--bg-dark)', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                            <span style={{ color: 'var(--text-main)', fontWeight: '600', fontSize: '0.95rem', textTransform: 'capitalize' }}>
+                              {c.concept_name.replace(/_/g, ' ')}
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '600', background: badge.bg, border: `1px solid ${badge.border}`, color: badge.color }}>
+                              {badge.icon} {c.status || 'Untested'}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <div style={{ flex: 1, height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
+                              <div style={{ width: `${pct}%`, height: '100%', background: badge.color, transition: 'width 0.3s ease' }} />
+                            </div>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', minWidth: '75px', textAlign: 'right' }}>
+                              {attempts > 0 ? `${correct}/${attempts} (${pct}%)` : 'Not quizzed'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {dashboardData.concepts.length > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.25rem' }}>
+                    <button onClick={handlePracticeAdaptive} className="btn-primary" style={{ backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.7rem 1.25rem', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: '600' }}>
+                      <Sparkles size={16} /> Practice Priority Concepts
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div style={{ color: '#ef4444', textAlign: 'center', padding: '2rem 0' }}>
+                Unable to load mastery data right now.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* PROACTIVE & ON-DEMAND QUIZ MODAL */}
       {isQuizOpen && (
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '600px', borderRadius: '12px', border: `1px solid var(--border)`, padding: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
@@ -449,6 +638,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         </div>
       )}
 
+      {/* TOP WORKSPACE HEADER */}
       <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1rem 2rem', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-panel)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
           {isMobile && (
@@ -465,9 +655,13 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           <button onClick={() => handleTool('summary')} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
             <ScrollText size={16}/> {!isMobile && "Study Guide"}
           </button>
+          <button onClick={openDashboard} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
+            <BarChart3 size={16}/> {!isMobile && "Dashboard"}
+          </button>
         </div>
       </div>
 
+      {/* CHAT STREAM */}
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: isMobile ? '1rem' : '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         {messages.length === 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.5rem', marginTop: '5vh' }}>
@@ -557,6 +751,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         <div ref={messagesEndRef} />
       </div>
 
+      {/* INPUT BAR */}
       <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1.5rem 2rem', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
         <div style={{ display: 'flex', gap: '0.5rem', maxWidth: '800px', margin: '0 auto' }}>
           <input 
