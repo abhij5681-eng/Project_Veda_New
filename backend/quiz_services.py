@@ -74,7 +74,7 @@ async def get_concept_mastery(user_email: str, workspace_id: str):
         print(f"Fetch Mastery Error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to fetch mastery data: {str(e)}")
 
-@router.post("/generate", response_model=QuizResponse)
+@router.post("/generate")
 async def generate_quiz_question(request: QuizRequest):
     try:
         supabase = get_supabase()
@@ -98,12 +98,25 @@ async def generate_quiz_question(request: QuizRequest):
         concepts_tested = session_data.get('concepts_tested', []) or []
         previous_questions = session_data.get('previous_questions', []) or []
 
-        # 2. Retrieve Subject Context from Notes
+        # 2. Fetch existing workspace concepts so Gemini maps questions directly to Dashboard concepts
+        existing_concepts_res = supabase.table('concept_mastery').select('*') \
+            .eq('user_email', request.user_id) \
+            .eq('workspace_id', request.workspace_id).execute()
+        existing_concepts = existing_concepts_res.data or []
+        existing_names = [c['concept_name'] for c in existing_concepts]
+
+        # 3. Retrieve Subject Context from Notes
         rag_context = get_subject_text(request.workspace_id, request.user_id)
         if not rag_context:
             raise HTTPException(status_code=400, detail="No study notes found in this workspace to generate a quiz.")
 
-        # 3. Construct Strict JSON Prompt (With Language Injection)
+        # 4. Construct Strict JSON Prompt
+        concept_hint = (
+            f"Choose `concept_tested` from this list of workspace concepts if applicable: {existing_names}. Otherwise provide a concise 2-4 word concept name in English."
+            if existing_names
+            else "Provide a concise 2-4 word concept name in English for `concept_tested`."
+        )
+
         prompt = f"""
         You are an expert educational tutor generating a multiple-choice quiz question based on the provided material.
         
@@ -115,18 +128,19 @@ async def generate_quiz_question(request: QuizRequest):
 2. DO NOT test any of these previously tested concepts: {concepts_tested}
 3. DO NOT repeat or substantially rephrase any of these previous questions: {previous_questions}
 4. Provide exactly 4 options.
-5. CRITICAL: The text for the question, options, and correct_answer MUST be translated and written in {request.language}.
+5. {concept_hint}
+6. CRITICAL: The text for the question, options, and correct_answer MUST be translated and written in {request.language}.
         
         Return ONLY a raw JSON object matching this exact structure (You MUST keep the dictionary keys in English!):
         {{
             "question": "The translated question text in {request.language}",
             "options": ["Option A in {request.language}", "Option B in {request.language}", "Option C in {request.language}", "Option D in {request.language}"],
             "correct_answer": "The exact string matching the correct option from options array",
-            "concept_tested": "A 2-4 word snake_case summary of the concept in English"
+            "concept_tested": "Concept name in English"
         }}
         """
 
-        # 4. Call Gemini with Forced JSON Output
+        # 5. Call Gemini with Forced JSON Output
         client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
         response = client.models.generate_content(
             model='gemini-3.5-flash-lite',
@@ -144,8 +158,28 @@ async def generate_quiz_question(request: QuizRequest):
             
         quiz_data = json.loads(raw_text)
 
-        # 5. Update Session State in Supabase
-        new_concepts = concepts_tested + [quiz_data['concept_tested']]
+        # 6. Resolve or Create concept_id in concept_mastery so Dashboard updates on answer
+        tested_name = quiz_data.get('concept_tested', '').strip()
+        matched_concept = next(
+            (c for c in existing_concepts if c['concept_name'].strip().lower() == tested_name.lower()),
+            None
+        )
+        if matched_concept:
+            quiz_data['concept_id'] = matched_concept['id']
+        elif tested_name:
+            inserted = supabase.table('concept_mastery').upsert({
+                'user_email': request.user_id,
+                'workspace_id': request.workspace_id,
+                'concept_name': tested_name,
+                'status': 'Untested',
+                'correct_count': 0,
+                'total_attempts': 0
+            }).execute()
+            if inserted.data:
+                quiz_data['concept_id'] = inserted.data[0]['id']
+
+        # 7. Update Session State in Supabase
+        new_concepts = concepts_tested + [tested_name]
         new_questions = previous_questions + [quiz_data['question']]
         
         supabase.table('quiz_sessions').update({
@@ -160,7 +194,7 @@ async def generate_quiz_question(request: QuizRequest):
     except Exception as e:
         print(f"Quiz Generation Error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to generate quiz question: {str(e)}")
-
+    
 @router.post("/proactive")
 async def generate_proactive_question(request: ProactiveQuizRequest):
     try:
