@@ -28,12 +28,6 @@ class QuizRequest(BaseModel):
     workspace_id: str     
     language: str = "English" 
 
-class QuizResponse(BaseModel):
-    question: str
-    options: List[str]
-    correct_answer: str
-    concept_tested: str
-
 @router.get("/mastery")
 async def get_concept_mastery(user_email: str, workspace_id: str):
     """Fetches per-concept mastery stats and overall summary for the Learner Dashboard."""
@@ -167,14 +161,19 @@ async def generate_quiz_question(request: QuizRequest):
         if matched_concept:
             quiz_data['concept_id'] = matched_concept['id']
         elif tested_name:
-            inserted = supabase.table('concept_mastery').upsert({
-                'user_email': request.user_id,
-                'workspace_id': request.workspace_id,
-                'concept_name': tested_name,
-                'status': 'Untested',
-                'correct_count': 0,
-                'total_attempts': 0
-            }).execute()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            inserted = supabase.table('concept_mastery').upsert(
+                {
+                    'user_email': request.user_id,
+                    'workspace_id': request.workspace_id,
+                    'concept_name': tested_name,
+                    'status': 'Untested',
+                    'correct_count': 0,
+                    'total_attempts': 0,
+                    'updated_at': now_iso
+                },
+                on_conflict='user_email,workspace_id,concept_name'
+            ).execute()
             if inserted.data:
                 quiz_data['concept_id'] = inserted.data[0]['id']
 
@@ -194,7 +193,7 @@ async def generate_quiz_question(request: QuizRequest):
     except Exception as e:
         print(f"Quiz Generation Error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to generate quiz question: {str(e)}")
-    
+
 @router.post("/proactive")
 async def generate_proactive_question(request: ProactiveQuizRequest):
     try:
@@ -340,11 +339,13 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
             status = "Weak"
             
         # 3. Save mastery update to Supabase
+        now_iso = datetime.now(timezone.utc).isoformat()
         supabase.table('concept_mastery').update({
             'total_attempts': attempts,
             'correct_count': corrects,
             'status': status,
-            'last_tested_at': datetime.now(timezone.utc).isoformat()
+            'last_tested_at': now_iso,
+            'updated_at': now_iso
         }).eq('id', request.concept_id).execute()
 
         # 4. Record the answered question in quiz_sessions so it isn't repeated
