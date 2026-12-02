@@ -219,29 +219,6 @@ export const fetchProactiveQuestion = async (userEmail, activeSubject, language 
   return await response.json();
 };
 
-export const updateConceptMastery = async (conceptId, isCorrect) => {
-  try {
-    await fetch(`${API_BASE}/quiz/update-mastery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ concept_id: conceptId, is_correct: isCorrect })
-    });
-  } catch (error) {
-    console.error("Failed to update Veda's memory:", error);
-  }
-};
-
-export const fetchTtsAudio = async (text, language = "English") => {
-  const response = await fetch(`${API_BASE}/tts`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, language })
-  });
-  if (!response.ok) throw new Error("Failed to generate audio");
-  const blob = await response.blob();
-  return URL.createObjectURL(blob);
-};
-
 export const fetchConceptMastery = async (userEmail, workspaceId) => {
   const params = new URLSearchParams({
     user_email: userEmail,
@@ -253,18 +230,22 @@ export const fetchConceptMastery = async (userEmail, workspaceId) => {
 };
 
 export const updateConceptMastery = async (conceptId, isCorrect, userEmail = null, workspaceId = null, questionText = null) => {
-  const response = await fetch(`${API_BASE}/quiz/update-mastery`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      concept_id: conceptId,
-      is_correct: isCorrect,
-      user_email: userEmail,
-      workspace_id: workspaceId,
-      question_text: questionText
-    })
-  });
-  return response.json();
+  try {
+    const response = await fetch(`${API_BASE}/quiz/update-mastery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        concept_id: conceptId,
+        is_correct: isCorrect,
+        user_email: userEmail,
+        workspace_id: workspaceId,
+        question_text: questionText
+      })
+    });
+    return response.json();
+  } catch (error) {
+    console.error("Failed to update Veda's memory:", error);
+  }
 };
 
 export const fetchTtsAudio = async (text, language = "English") => {
