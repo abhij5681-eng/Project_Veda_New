@@ -13,6 +13,9 @@ router = APIRouter(prefix="/api/quiz", tags=["Quiz"])
 class UpdateMasteryRequest(BaseModel):
     concept_id: str
     is_correct: bool
+    user_email: Optional[str] = None
+    workspace_id: Optional[str] = None
+    question_text: Optional[str] = None
 
 class ProactiveQuizRequest(BaseModel):
     user_email: str          
@@ -20,7 +23,6 @@ class ProactiveQuizRequest(BaseModel):
     language: str = "English"
     recent_messages: Optional[List[Dict[str, str]]] = []
 
-# Pydantic Schemas
 class QuizRequest(BaseModel):
     user_id: str          
     workspace_id: str     
@@ -94,7 +96,6 @@ async def generate_quiz_question(request: QuizRequest):
             )
         )
         
-        # Strip hidden markdown backticks before loading JSON
         raw_text = response.text.strip()
         if raw_text.startswith("```json"):
             raw_text = raw_text[7:-3].strip()
@@ -139,7 +140,6 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         concept_name = target_concept['concept_name']
 
         # 2. Build RAG search query using recent chat context + priority concept
-        # This anchors retrieval to what the user is actively studying while staying grounded in uploaded notes
         recent_user_turns = [
             msg.get("content", "").strip()
             for msg in (request.recent_messages or [])[-4:]
@@ -172,19 +172,13 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
             .eq('is_active', True).execute()
         
         previous_questions = []
-        session_id = None
-        
         if session_response.data:
-            session_data = session_response.data[0]
-            session_id = session_data['id']
-            previous_questions = session_data.get('previous_questions', []) or []
+            previous_questions = session_response.data[0].get('previous_questions', []) or []
         else:
-            new_session = supabase.table('quiz_sessions').insert({
+            supabase.table('quiz_sessions').insert({
                 'user_id': request.user_email,
                 'workspace_id': request.workspace_id
             }).execute()
-            if new_session.data:
-                session_id = new_session.data[0]['id']
 
         # 5. Generate a hyper-focused question grounded strictly in the retrieved chunks
         prompt = f"""
@@ -222,14 +216,7 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
             
         quiz_data = json.loads(raw_text)
         quiz_data['status'] = 'success'
-        quiz_data['concept_id'] = target_concept['id'] 
-        
-        # 6. Save this new question to Veda's memory so she doesn't ask it again
-        if session_id:
-            new_questions = previous_questions + [quiz_data['question']]
-            supabase.table('quiz_sessions').update({
-                'previous_questions': new_questions
-            }).eq('id', session_id).execute()
+        quiz_data['concept_id'] = target_concept['id']
 
         return quiz_data
 
@@ -251,7 +238,7 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
         attempts = concept['total_attempts'] + 1
         corrects = concept['correct_count'] + (1 if request.is_correct else 0)
         
-        # 2. Calculate their new mastery level
+        # 2. Calculate new mastery level
         accuracy = corrects / attempts
         if attempts < 2:
             status = "Moderate" if request.is_correct else "Weak"
@@ -262,13 +249,27 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
         else:
             status = "Weak"
             
-        # 3. Save it to Veda's brain
+        # 3. Save mastery update to Supabase
         supabase.table('concept_mastery').update({
             'total_attempts': attempts,
             'correct_count': corrects,
             'status': status,
             'last_tested_at': datetime.now(timezone.utc).isoformat()
         }).eq('id', request.concept_id).execute()
+
+        # 4. Record the answered question in quiz_sessions so it isn't repeated
+        if request.user_email and request.workspace_id and request.question_text:
+            session_res = supabase.table('quiz_sessions').select('*') \
+                .eq('user_id', request.user_email) \
+                .eq('workspace_id', request.workspace_id) \
+                .eq('is_active', True).execute()
+            if session_res.data:
+                session_data = session_res.data[0]
+                prev_qs = session_data.get('previous_questions', []) or []
+                if request.question_text not in prev_qs:
+                    supabase.table('quiz_sessions').update({
+                        'previous_questions': prev_qs + [request.question_text]
+                    }).eq('id', session_data['id']).execute()
         
         return {"status": "success", "new_level": status}
         

@@ -65,7 +65,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   };
 
   const handleToggleSpeech = async (index, text) => {
-    // If clicking the currently playing message, stop it
     if (playingIndex === index) {
       stopAudio();
       return;
@@ -268,7 +267,14 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     clearReadingBuffer();
     stopAudio();
     setIsQuizOpen(true);
-    if (!quizData) fetchNewQuizQuestion();
+    if (proactiveCache) {
+      setQuizData(proactiveCache);
+      setProactiveCache(null);
+      setMessageCountSinceCheckIn(0);
+      setLastQuizTime(Date.now());
+    } else if (!quizData) {
+      fetchNewQuizQuestion();
+    }
   };
 
   const closeQuiz = () => {
@@ -398,7 +404,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                           setSelectedOption(opt);
                           if (quizData.concept_id) {
                             const isCorrect = (opt === quizData.correct_answer);
-                            updateConceptMastery(quizData.concept_id, isCorrect);
+                            updateConceptMastery(quizData.concept_id, isCorrect, userEmail, activeSubject, quizData.question);
                           }
                         }}
                         disabled={!!selectedOption}
