@@ -4,31 +4,58 @@ import Sidebar from './components/Sidebar';
 import ChatInterface from './components/ChatInterface';
 import Settings from './components/Settings';
 import { getInventory, getUserPreferences, updateUserPreferences } from './api';
-
-// 👇 Import the Guardian (Make sure SessionGuardian.jsx is in the components folder!)
 import SessionGuardian from './components/SessionGuardian';
 
+const DEFAULT_PREFS = {
+  theme: 'dark',
+  chatColor: '#3b82f6',
+  workspaceColor: '#10b981',
+  language: 'English'
+};
+
+const getSavedPref = (email, key, fallback) => {
+  if (!email) return fallback;
+  return localStorage.getItem(`veda_${email}_${key}`) || fallback;
+};
+
 export default function App() {
-  const [userEmail, setUserEmail] = useState(localStorage.getItem('veda_user') || null); 
+  const initialUser = localStorage.getItem('veda_user') || null;
+  const [userEmail, setUserEmail] = useState(initialUser); 
   const [inventory, setInventory] = useState({});
   const [activeSubject, setActiveSubject] = useState(null);
 
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  
-  const [currentView, setCurrentView] = useState('chat'); // 'chat' | 'settings'
-  
-  // States initialized from localStorage as a fast fallback
-  const [theme, setTheme] = useState(localStorage.getItem('veda_theme') || 'dark');
-  const [chatColor, setChatColor] = useState(localStorage.getItem('veda_chat_color') || '#3b82f6');
-  const [workspaceColor, setWorkspaceColor] = useState(localStorage.getItem('veda_workspace_color') || '#10b981');
-  const [language, setLanguage] = useState(localStorage.getItem('veda_language') || 'English');
+  const [currentView, setCurrentView] = useState('chat');
 
-  // Fetch inventory AND Supabase preferences when user logs in
+  // Always default to 'dark' when logged out; load user-scoped preferences when logged in
+  const [theme, setTheme] = useState(() => getSavedPref(initialUser, 'theme', DEFAULT_PREFS.theme));
+  const [chatColor, setChatColor] = useState(() => getSavedPref(initialUser, 'chat_color', DEFAULT_PREFS.chatColor));
+  const [workspaceColor, setWorkspaceColor] = useState(() => getSavedPref(initialUser, 'workspace_color', DEFAULT_PREFS.workspaceColor));
+  const [language, setLanguage] = useState(() => getSavedPref(initialUser, 'language', DEFAULT_PREFS.language));
+
+  useEffect(() => {
+    const handleResize = () => setIsMobile(window.innerWidth < 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
   useEffect(() => {
     if (userEmail) {
+      // Load cached preferences for this specific user first (defaulting to dark)
+      setTheme(getSavedPref(userEmail, 'theme', DEFAULT_PREFS.theme));
+      setChatColor(getSavedPref(userEmail, 'chat_color', DEFAULT_PREFS.chatColor));
+      setWorkspaceColor(getSavedPref(userEmail, 'workspace_color', DEFAULT_PREFS.workspaceColor));
+      setLanguage(getSavedPref(userEmail, 'language', DEFAULT_PREFS.language));
+
       refreshInventory();
       loadCloudPreferences(userEmail);
+    } else {
+      // Reset to default Dark Mode whenever logged out / on Auth screen
+      setTheme(DEFAULT_PREFS.theme);
+      setChatColor(DEFAULT_PREFS.chatColor);
+      setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
+      setLanguage(DEFAULT_PREFS.language);
     }
   }, [userEmail]);
   
@@ -36,28 +63,37 @@ export default function App() {
     setUserEmail(null);
     setActiveSubject(null);
     setInventory({});
-    localStorage.removeItem('veda_user'); 
+    setCurrentView('chat');
+    setTheme(DEFAULT_PREFS.theme);
+    setChatColor(DEFAULT_PREFS.chatColor);
+    setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
+    setLanguage(DEFAULT_PREFS.language);
+    localStorage.removeItem('veda_user');
+    localStorage.removeItem('veda_theme');
   };
 
-  // 👇 The new Force Logout function triggered by the Oracle
   const handleForceLogout = () => {
-    handleLogout(); // Clears everything cleanly!
+    handleLogout();
     console.log("User force-logged out due to inactivity.");
   };
 
   const loadCloudPreferences = async (email) => {
     try {
       const prefs = await getUserPreferences(email);
-      if (prefs) {
-        if (prefs.chat_color) {
-          setChatColor(prefs.chat_color);
-          localStorage.setItem('veda_chat_color', prefs.chat_color);
-        }
-        if (prefs.language) {
-          setLanguage(prefs.language);
-          localStorage.setItem('veda_language', prefs.language);
-        }
-      }
+      const resolvedTheme = prefs?.theme || DEFAULT_PREFS.theme;
+      const resolvedChatColor = prefs?.chat_color || DEFAULT_PREFS.chatColor;
+      const resolvedWorkspaceColor = prefs?.workspace_color || DEFAULT_PREFS.workspaceColor;
+      const resolvedLanguage = prefs?.language || DEFAULT_PREFS.language;
+
+      setTheme(resolvedTheme);
+      setChatColor(resolvedChatColor);
+      setWorkspaceColor(resolvedWorkspaceColor);
+      setLanguage(resolvedLanguage);
+
+      localStorage.setItem(`veda_${email}_theme`, resolvedTheme);
+      localStorage.setItem(`veda_${email}_chat_color`, resolvedChatColor);
+      localStorage.setItem(`veda_${email}_workspace_color`, resolvedWorkspaceColor);
+      localStorage.setItem(`veda_${email}_language`, resolvedLanguage);
     } catch (error) {
       console.error("Failed to load cloud preferences", error);
     }
@@ -74,14 +110,16 @@ export default function App() {
   };
 
   const handleLoginSuccess = (email) => {
+    localStorage.setItem('veda_user', email);
     setUserEmail(email);
-    localStorage.setItem('veda_user', email); 
   };
 
   const toggleTheme = async () => {
     const newTheme = theme === 'dark' ? 'light' : 'dark';
     setTheme(newTheme);
-    localStorage.setItem('veda_theme', newTheme);
+    if (userEmail) {
+      localStorage.setItem(`veda_${userEmail}_theme`, newTheme);
+    }
     try {
       await updateUserPreferences(userEmail, { chat_color: chatColor, language, theme: newTheme, workspace_color: workspaceColor });
     } catch (e) {}
@@ -89,7 +127,9 @@ export default function App() {
 
   const handleChatColorChange = async (color) => {
     setChatColor(color);
-    localStorage.setItem('veda_chat_color', color);
+    if (userEmail) {
+      localStorage.setItem(`veda_${userEmail}_chat_color`, color);
+    }
     try {
       await updateUserPreferences(userEmail, { chat_color: color, language, theme, workspace_color: workspaceColor });
     } catch (error) {
@@ -99,7 +139,9 @@ export default function App() {
 
   const handleWorkspaceColorChange = async (color) => {
     setWorkspaceColor(color);
-    localStorage.setItem('veda_workspace_color', color);
+    if (userEmail) {
+      localStorage.setItem(`veda_${userEmail}_workspace_color`, color);
+    }
     try {
       await updateUserPreferences(userEmail, { chat_color: chatColor, language, theme, workspace_color: color });
     } catch (error) {
@@ -109,7 +151,9 @@ export default function App() {
 
   const handleLanguageChange = async (newLang) => {
     setLanguage(newLang);
-    localStorage.setItem('veda_language', newLang);
+    if (userEmail) {
+      localStorage.setItem(`veda_${userEmail}_language`, newLang);
+    }
     try {
       await updateUserPreferences(userEmail, { chat_color: chatColor, language: newLang, theme, workspace_color: workspaceColor });
     } catch (error) {
@@ -118,13 +162,16 @@ export default function App() {
   };
   
   if (!userEmail) {
-    return <div className={theme === 'light' ? 'light-mode' : ''}><Auth onLoginSuccess={handleLoginSuccess} /></div>;
+    return (
+      <div className={theme === 'light' ? 'light-mode' : ''} style={{ backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)', minHeight: '100vh' }}>
+        <Auth onLoginSuccess={handleLoginSuccess} />
+      </div>
+    );
   }
 
   return (
     <div className={theme === 'light' ? 'light-mode' : ''} style={{ display: 'flex', height: '100dvh', width: '100vw', overflow: 'hidden', position: 'fixed', top: 0, left: 0, backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)' }}>
       
-      {/* 👇 NEW: Mount the Guardian here at the top level! */}
       {userEmail && <SessionGuardian onForceLogout={handleForceLogout} />}
 
       {isMobile && sidebarOpen && (
