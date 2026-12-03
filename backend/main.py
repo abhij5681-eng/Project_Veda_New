@@ -27,7 +27,13 @@ from db_services import (
     delete_file         
 )
 from auth_services import hash_password, verify_password, generate_otp, send_otp_email
-from ai_services import ask_veda_stream, generate_with_failover_stream, extract_concepts
+from ai_services import (
+    ask_veda_stream,
+    generate_with_failover_stream,
+    extract_concepts,
+    get_learner_mastery_profile,
+    build_proactive_workspace_nudge
+)
 from quiz_services import router as quiz_router
 from document_parser import extract_text_from_upload, SUPPORTED_EXTENSIONS
 
@@ -115,13 +121,9 @@ TTS_VOICE_MAP = {
 }
 
 def _clean_text_for_tts(raw_text: str) -> str:
-    # 1. Remove source citations like *(Sources: file.pdf)*
     text = re.sub(r'\*\(Sources?:.*?\)\*', '', raw_text, flags=re.IGNORECASE)
-    # 2. Strip Markdown formatting symbols (*, #, _, `)
     text = re.sub(r'[*#_`~]+', '', text)
-    # 3. Turn numbered/bullet list prefixes into clean pauses
     text = re.sub(r'^\s*[-•]\s+', '', text, flags=re.MULTILINE)
-    # 4. Ensure newlines after headings or bullet points end with punctuation so neural TTS pauses properly
     lines = []
     for line in text.splitlines():
         line = line.strip()
@@ -269,7 +271,7 @@ async def upload_file(
             }).execute()
             
         try:
-            print(f"🧠 Extracting concepts from {file.filename}...")
+            print(f"Extracting concepts from {file.filename}...")
             full_text = "\n".join(chunks)[:30000]
             concepts = extract_concepts(full_text)
             
@@ -292,7 +294,7 @@ async def upload_file(
                     on_conflict="user_email,workspace_id,concept_name",
                     ignore_duplicates=True
                 ).execute()
-                print(f"✅ Extracted and saved {len(concept_rows)} concepts to database!")
+                print(f"Extracted and saved {len(concept_rows)} concepts to database!")
         except Exception as e:
             print(f"Warning: Concept extraction failed: {e}")
             
@@ -320,10 +322,14 @@ async def delete_document(
         print(f"Delete error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-# --- CHAT & TEACHER TOOLS ENDPOINTS ---
+# --- CHAT, PROACTIVE NUDGE & ADAPTIVE TEACHER TOOLS ENDPOINTS ---
 @app.get("/api/chat/history")
 def get_chat_history(user_email: str, subject: str):
     return load_chat_history(user_email, subject)
+
+@app.get("/api/chat/nudge")
+def get_proactive_nudge(user_email: str, subject: str, language: str = "English"):
+    return build_proactive_workspace_nudge(user_email, subject, language)
 
 @app.put("/api/chat/history")
 def update_chat_history(req: UpdateHistoryReq):
@@ -380,7 +386,49 @@ def generate_tool(req: ToolReq):
         Notes:
         {subject_text[:30000]}"""
     else:
-        prompt = f"You are Veda. Provide a concise, structured study guide with Main Themes, Core Concepts, and Critical Takeaways based on these notes. You MUST write the entire study guide in {req.language}:\n\n{subject_text[:30000]}"
+        profile = get_learner_mastery_profile(req.user_email, req.subject)
+
+        if not profile["has_assessments"]:
+            # Edge Case Guard: All concepts are untested -> standard structured study guide
+            prompt = f"""You are Veda, an adaptive AI tutor. Generate a clear, structured Study Guide with:
+1. **Main Themes**
+2. **Core Concepts** (step-by-step explanations grounded in the notes)
+3. **Critical Takeaways**
+
+You MUST write the entire study guide and all headings in {req.language}, grounded strictly in the notes below:
+
+{subject_text[:30000]}"""
+        elif not profile["weak"] and not profile["moderate"] and not profile["untested"]:
+            # Edge Case Guard: 100% Strong -> Exam Synthesis & Edge-Case Review
+            strong_list = ", ".join(profile["strong"])
+            prompt = f"""You are Veda, an adaptive AI tutor. This student has achieved mastery ({profile['overall_accuracy']}% accuracy) across: {strong_list}.
+Generate an **Exam-Ready Synthesis & Edge-Case Study Guide** with:
+1. **Cross-Concept Connections & System Trade-Offs**
+2. **Tricky Edge Cases & Pitfalls to Watch For**
+3. **High-Density Rapid Revision Cheat Sheet**
+
+Translate all concept names and write the entire guide in {req.language}, grounded strictly in the notes below:
+
+{subject_text[:30000]}"""
+        else:
+            # Personalized 3-Tier Adaptive Study Guide
+            weak_list = ", ".join(profile["weak"]) if profile["weak"] else "None"
+            mod_list = ", ".join(profile["moderate"] + profile["untested"]) if (profile["moderate"] or profile["untested"]) else "None"
+            strong_list = ", ".join(profile["strong"]) if profile["strong"] else "None"
+
+            prompt = f"""You are Veda, an adaptive AI tutor. Generate a **Personalized Adaptive Study Guide** tailored to this student's mastery data (Overall Accuracy: {profile['overall_accuracy']}%):
+- Weak Concepts (Need Deep Remediation): {weak_list}
+- Moderate / Untested Concepts (Need Consolidation): {mod_list}
+- Strong Concepts (Already Mastered): {strong_list}
+
+Structure the guide into these exact sections (omit a section only if its concept list is "None"):
+1. **Priority Remediation (Focus Areas):** Give simple, step-by-step explanations, intuitive breakdowns, and common pitfalls for the Weak concepts.
+2. **Core Consolidation:** Provide clear, structured summaries and key rules for the Moderate/Untested concepts.
+3. **Quick-Revision Cheat Sheet:** Provide ultra-concise bullet takeaways for the Strong concepts so the student doesn't waste time re-reading mastered basics.
+
+Translate all concept titles and write the entire guide in {req.language}, grounded strictly in the notes below:
+
+{subject_text[:30000]}"""
 
     def event_generator():
         full_response = ""

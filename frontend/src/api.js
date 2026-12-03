@@ -62,7 +62,18 @@ export async function uploadFile(userEmail, subject, file) {
 }
 
 export async function getChatHistory(userEmail, subject) {
-  const res = await fetch(`${API_BASE}/chat/history?user_email=${userEmail}&subject=${subject}`);
+  const res = await fetch(`${API_BASE}/chat/history?user_email=${encodeURIComponent(userEmail)}&subject=${encodeURIComponent(subject)}`);
+  return res.json();
+}
+
+export async function getProactiveNudge(userEmail, subject, language = "English") {
+  const params = new URLSearchParams({
+    user_email: userEmail,
+    subject,
+    language
+  });
+  const res = await fetch(`${API_BASE}/chat/nudge?${params.toString()}`);
+  if (!res.ok) throw new Error("Failed to fetch proactive nudge");
   return res.json();
 }
 

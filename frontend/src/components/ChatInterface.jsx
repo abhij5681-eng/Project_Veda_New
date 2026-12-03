@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   getChatHistory,
+  getProactiveNudge,
   streamVedaChat,
   generateToolStream,
   replaceChatHistory,
@@ -24,7 +25,9 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
-  CircleDashed
+  CircleDashed,
+  BellOff,
+  Compass
 } from 'lucide-react';
 
 const TypewriterMessage = ({ content, isLast, loading, formatMessage }) => {
@@ -66,6 +69,12 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [dashboardData, setDashboardData] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
 
+  // Proactive Workspace Nudge & Event-Driven Check-In States
+  const [workspaceNudge, setWorkspaceNudge] = useState(null);
+  const [nudgeDismissed, setNudgeDismissed] = useState(false);
+  const [pendingCheckInCard, setPendingCheckInCard] = useState(null);
+  const [snoozeCheckIns, setSnoozeCheckIns] = useState(false);
+
   const [editingIndex, setEditingIndex] = useState(null);
   const [editValue, setEditValue] = useState('');
 
@@ -77,12 +86,25 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
   const messagesEndRef = useRef(null);
   const readingBufferRef = useRef(null);
+  const idleFallbackRef = useRef(null);
+  const inputRef = useRef(null);
+  const activeSubjectRef = useRef(activeSubject);
+  const isQuizOpenRef = useRef(isQuizOpen);
+  const isDashboardOpenRef = useRef(isDashboardOpen);
+  const loadingRef = useRef(loading);
+  const snoozeRef = useRef(snoozeCheckIns);
   
   const [proactiveCache, setProactiveCache] = useState(null);
   const [messageCountSinceCheckIn, setMessageCountSinceCheckIn] = useState(0);
   const [lastQuizTime, setLastQuizTime] = useState(Date.now());
 
   const storageKey = userEmail && activeSubject ? `veda_proactive_${userEmail}_${activeSubject}` : null;
+
+  useEffect(() => { activeSubjectRef.current = activeSubject; }, [activeSubject]);
+  useEffect(() => { isQuizOpenRef.current = isQuizOpen; }, [isQuizOpen]);
+  useEffect(() => { isDashboardOpenRef.current = isDashboardOpen; }, [isDashboardOpen]);
+  useEffect(() => { loadingRef.current = loading; }, [loading]);
+  useEffect(() => { snoozeRef.current = snoozeCheckIns; }, [snoozeCheckIns]);
 
   const stopAudio = () => {
     if (audioRef.current) {
@@ -132,18 +154,46 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     }
   };
 
-  const clearReadingBuffer = () => {
+  const clearTimers = () => {
     if (readingBufferRef.current) {
       clearTimeout(readingBufferRef.current);
       readingBufferRef.current = null;
     }
+    if (idleFallbackRef.current) {
+      clearTimeout(idleFallbackRef.current);
+      idleFallbackRef.current = null;
+    }
+  };
+
+  const refreshNudge = async (targetSubject) => {
+    if (!userEmail || !targetSubject) return;
+    try {
+      const nudge = await getProactiveNudge(userEmail, targetSubject, language);
+      // Race-condition guard: ignore if user switched workspaces while request was in flight
+      if (activeSubjectRef.current === targetSubject) {
+        setWorkspaceNudge(nudge);
+        setNudgeDismissed(false);
+      }
+    } catch (err) {
+      console.warn("Proactive nudge unavailable:", err);
+    }
   };
 
   useEffect(() => {
-    clearReadingBuffer();
+    clearTimers();
     stopAudio();
+    setWorkspaceNudge(null);
+    setNudgeDismissed(false);
+    setPendingCheckInCard(null);
+
     if (activeSubject && userEmail) {
-      getChatHistory(userEmail, activeSubject).then(setMessages);
+      const targetSubject = activeSubject;
+      getChatHistory(userEmail, targetSubject).then((hist) => {
+        if (activeSubjectRef.current === targetSubject) {
+          setMessages(hist);
+        }
+      });
+      refreshNudge(targetSubject);
       closeQuiz();
       setIsDashboardOpen(false);
       setEditingIndex(null);
@@ -167,7 +217,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       }
     }
     return () => {
-      clearReadingBuffer();
+      clearTimers();
       stopAudio();
     };
   }, [activeSubject, userEmail]);
@@ -187,7 +237,44 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
-  }, [messages, loading]);
+  }, [messages, loading, pendingCheckInCard]);
+
+  // 3-Minute Fallback Idle Timer (only if user isn't typing, streaming, or snoozed)
+  useEffect(() => {
+    if (!activeSubject || !userEmail || snoozeCheckIns || messages.length === 0) return;
+
+    if (idleFallbackRef.current) clearTimeout(idleFallbackRef.current);
+    idleFallbackRef.current = setTimeout(async () => {
+      if (
+        loadingRef.current ||
+        isQuizOpenRef.current ||
+        isDashboardOpenRef.current ||
+        snoozeRef.current ||
+        document.activeElement === inputRef.current
+      ) {
+        return;
+      }
+
+      if (proactiveCache) {
+        setPendingCheckInCard(proactiveCache);
+        return;
+      }
+
+      try {
+        const targetSub = activeSubjectRef.current;
+        const data = await fetchProactiveQuestion(userEmail, targetSub, language, messages.slice(-4));
+        if (data.status === 'success' && activeSubjectRef.current === targetSub && !snoozeRef.current) {
+          setPendingCheckInCard(data);
+        }
+      } catch (e) {
+        // Silent fallback
+      }
+    }, 180000);
+
+    return () => {
+      if (idleFallbackRef.current) clearTimeout(idleFallbackRef.current);
+    };
+  }, [activeSubject, userEmail, messages.length, snoozeCheckIns, proactiveCache, language]);
 
   const formatMessage = (text) => {
     if (!text) return null;
@@ -208,15 +295,17 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     const userQ = overrideText || input;
     if (!userQ.trim() || !activeSubject) return;
     
-    clearReadingBuffer();
+    clearTimers();
     stopAudio();
+    setPendingCheckInCard(null);
     if (!overrideText) setInput('');
 
+    const targetSubject = activeSubject;
     setMessages((prev) => [...prev, { role: 'user', content: userQ }, { role: 'assistant', content: '' }]);
     setLoading(true);
 
     try {
-      await streamVedaChat(userEmail, activeSubject, userQ, (chunk) => {
+      await streamVedaChat(userEmail, targetSubject, userQ, (chunk) => {
         setMessages((prev) => {
           const last = { ...prev[prev.length - 1] };
           last.content += chunk;
@@ -226,29 +315,48 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       
       const nextCount = messageCountSinceCheckIn + 1;
       setMessageCountSinceCheckIn(nextCount);
+      const secondsSinceLastQuiz = (Date.now() - lastQuizTime) / 1000;
 
-      if (nextCount === 2 && !proactiveCache) {
+      // Event-Driven Post-Explanation Check-In:
+      // Pre-fetch on 1st turn, surface non-blocking check-in card after 2nd explanation (with 90s cooldown)
+      if (!snoozeRef.current && nextCount >= 2 && secondsSinceLastQuiz >= 90) {
         const recentContext = [...messages, { role: 'user', content: userQ }].slice(-4);
-        fetchProactiveQuestion(userEmail, activeSubject, language, recentContext)
-          .then(data => { if (data.status === 'success') setProactiveCache(data); })
-          .catch(err => console.log("Background pre-fetch idle:", err));
-      }
+        const questionPromise = proactiveCache
+          ? Promise.resolve(proactiveCache)
+          : fetchProactiveQuestion(userEmail, targetSubject, language, recentContext);
 
-      const minutesSinceLastQuiz = (Date.now() - lastQuizTime) / 1000 / 60;
-
-      if (proactiveCache && nextCount >= 3 && minutesSinceLastQuiz >= 3) {
-        const queuedQuestion = proactiveCache;
-        clearReadingBuffer();
-        readingBufferRef.current = setTimeout(() => {
-          setQuizData(queuedQuestion);
-          setSelectedOption(null);
-          setIsQuizOpen(true);
-          
-          setLastQuizTime(Date.now());
-          setProactiveCache(null);
-          setMessageCountSinceCheckIn(0);
-          readingBufferRef.current = null;
-        }, 10000);
+        questionPromise
+          .then((data) => {
+            if (
+              data &&
+              data.status === 'success' &&
+              activeSubjectRef.current === targetSubject &&
+              !snoozeRef.current &&
+              !isQuizOpenRef.current
+            ) {
+              clearTimers();
+              // Gentle 4-second reading buffer; surfaces non-blocking card instead of stealing input focus
+              readingBufferRef.current = setTimeout(() => {
+                if (activeSubjectRef.current === targetSubject && !isQuizOpenRef.current) {
+                  setPendingCheckInCard(data);
+                  setProactiveCache(null);
+                  setMessageCountSinceCheckIn(0);
+                  setLastQuizTime(Date.now());
+                }
+                readingBufferRef.current = null;
+              }, 4000);
+            }
+          })
+          .catch((err) => console.log("Background check-in skipped:", err));
+      } else if (nextCount === 1 && !proactiveCache && !snoozeRef.current) {
+        const recentContext = [...messages, { role: 'user', content: userQ }].slice(-4);
+        fetchProactiveQuestion(userEmail, targetSubject, language, recentContext)
+          .then((data) => {
+            if (data.status === 'success' && activeSubjectRef.current === targetSubject) {
+              setProactiveCache(data);
+            }
+          })
+          .catch(() => {});
       }
     } catch (error) {
       setMessages((prev) => {
@@ -259,6 +367,27 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleNudgeAction = (action) => {
+    setNudgeDismissed(true);
+    if (action.type === 'prompt' && action.prompt) {
+      handleSend(action.prompt);
+    } else if (action.type === 'quiz') {
+      handlePracticeAdaptive();
+    } else if (action.type === 'study_guide') {
+      handleTool('summary');
+    }
+  };
+
+  const handleAcceptCheckInCard = () => {
+    if (!pendingCheckInCard) return;
+    const card = pendingCheckInCard;
+    setPendingCheckInCard(null);
+    setQuizData(card);
+    setSelectedOption(null);
+    setIsQuizOpen(true);
+    setLastQuizTime(Date.now());
   };
 
   const handleSaveEdit = async (index) => {
@@ -295,8 +424,9 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   };
 
   const openQuiz = () => {
-    clearReadingBuffer();
+    clearTimers();
     stopAudio();
+    setPendingCheckInCard(null);
     setIsDashboardOpen(false);
     setIsQuizOpen(true);
     if (proactiveCache) {
@@ -325,7 +455,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   };
 
   const openDashboard = async () => {
-    clearReadingBuffer();
+    clearTimers();
     stopAudio();
     setIsDashboardOpen(true);
     setDashboardLoading(true);
@@ -342,6 +472,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
   const handlePracticeAdaptive = async () => {
     setIsDashboardOpen(false);
+    setPendingCheckInCard(null);
     setIsQuizOpen(true);
     setQuizLoading(true);
     setSelectedOption(null);
@@ -365,10 +496,11 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       return;
     }
     
-    clearReadingBuffer();
+    clearTimers();
     stopAudio();
+    setPendingCheckInCard(null);
     setLoading(true);
-    setMessages((prev) => [...prev, { role: 'user', content: "Please generate a summary study guide." }, { role: 'assistant', content: '' }]);
+    setMessages((prev) => [...prev, { role: 'user', content: "Please generate my personalized adaptive study guide." }, { role: 'assistant', content: '' }]);
     
     try {
       await generateToolStream(userEmail, activeSubject, toolType, (fullText) => {
@@ -448,7 +580,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
               </div>
             ) : dashboardData && dashboardData.summary ? (
               <>
-                {/* Summary KPI Cards */}
                 <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '0.75rem' }}>
                   <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Overall Accuracy</div>
@@ -476,7 +607,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                   </div>
                 </div>
 
-                {/* Concept List */}
                 <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingRight: '0.25rem' }}>
                   {dashboardData.concepts.length === 0 ? (
                     <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)', background: 'var(--bg-dark)', borderRadius: '8px', border: '1px solid var(--border)' }}>
@@ -500,7 +630,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                             </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                            <div style={{ flex: 1, height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
+                            <div style={{ flex: 1, height: '6px', background: 'rgba(128,128,128,0.18)', borderRadius: '999px', overflow: 'hidden' }}>
                               <div style={{ width: `${pct}%`, height: '100%', background: badge.color, transition: 'width 0.3s ease' }} />
                             </div>
                             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', minWidth: '75px', textAlign: 'right' }}>
@@ -538,10 +668,10 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                 <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <Sparkles color={chatColor} size={20} /> Quick Check from Veda
+                  <Sparkles color={chatColor} size={20} /> Adaptive Check from Veda
                 </h3>
                 <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                  You've been studying for a while. Let's do a quick memory check!
+                  Tailored to your concept mastery in {activeSubject}
                 </span>
               </div>
               <button onClick={handleDeferQuiz} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
@@ -552,7 +682,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             {quizLoading ? (
               <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--text-muted)' }}>
                  <span className="cursor-blink" style={{ display: 'inline-block', width: '12px', height: '12px', backgroundColor: chatColor, borderRadius: '50%' }}></span>
-                 <p style={{ marginTop: '1rem' }}>Generating a unique question...</p>
+                 <p style={{ marginTop: '1rem' }}>Generating an adaptive question...</p>
               </div>
             ) : quizData ? (
               <>
@@ -580,7 +710,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                         borderColor = '#ef4444';
                         fontColor = '#ef4444';
                       } else {
-                        bgColor = 'rgba(255, 255, 255, 0.03)';
+                        bgColor = 'rgba(128, 128, 128, 0.08)';
                         borderColor = 'var(--border)';
                         fontColor = 'var(--text-muted)';
                       }
@@ -593,7 +723,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                           setSelectedOption(opt);
                           if (quizData.concept_id) {
                             const isCorrect = (opt === quizData.correct_answer);
-                            updateConceptMastery(quizData.concept_id, isCorrect, userEmail, activeSubject, quizData.question);
+                            updateConceptMastery(quizData.concept_id, isCorrect, userEmail, activeSubject, quizData.question)
+                              .then(() => refreshNudge(activeSubject));
                           }
                         }}
                         disabled={!!selectedOption}
@@ -618,13 +749,25 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 {selectedOption && (
                   <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: '8px', background: selectedOption === quizData.correct_answer ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444'}` }}>
                     <p style={{ color: selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444', fontWeight: '600' }}>
-                      {selectedOption === quizData.correct_answer ? "✨ Correct!" : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
+                      {selectedOption === quizData.correct_answer ? "✨ Correct! Mastery score updated." : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
                     </p>
                   </div>
                 )}
 
                 {selectedOption && (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.5rem' }}>
+                    {selectedOption !== quizData.correct_answer && (
+                      <button
+                        onClick={() => {
+                          const qText = quizData.question;
+                          closeQuiz();
+                          handleSend(`I missed this question: "${qText}". Can you explain the underlying concept step-by-step from my notes?`);
+                        }}
+                        style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.75rem 1rem', borderRadius: '8px', cursor: 'pointer' }}
+                      >
+                        Explain This Concept
+                      </button>
+                    )}
                     <button onClick={fetchNewQuizQuestion} className="btn-primary" style={{ backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.75rem 1.5rem', borderRadius: '8px', cursor: 'pointer' }}>
                       Next Question
                     </button>
@@ -648,7 +791,24 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           )}
           <h2 style={{ fontSize: '1.1rem', fontWeight: '600', color: 'var(--text-main)' }}>{activeSubject}</h2>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            onClick={() => setSnoozeCheckIns((prev) => !prev)}
+            title={snoozeCheckIns ? "Proactive check-ins paused (click to resume)" : "Pause proactive check-ins for this session"}
+            style={{
+              background: snoozeCheckIns ? 'rgba(245, 158, 11, 0.14)' : 'transparent',
+              border: `1px solid ${snoozeCheckIns ? '#f59e0b' : 'var(--border)'}`,
+              color: snoozeCheckIns ? '#f59e0b' : 'var(--text-muted)',
+              padding: '0.5rem',
+              borderRadius: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              cursor: 'pointer'
+            }}
+          >
+            <BellOff size={15} />
+          </button>
           <button onClick={() => handleTool('quiz')} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
             <FileQuestion size={16}/> {!isMobile && "Quiz Me"}
           </button>
@@ -661,16 +821,74 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         </div>
       </div>
 
+      {/* PROACTIVE WORKSPACE STUDY NUDGE BANNER (EPHEMERAL — ZERO DB POLLUTION) */}
+      {workspaceNudge && !nudgeDismissed && (
+        <div style={{
+          flexShrink: 0,
+          margin: isMobile ? '0.75rem 1rem 0' : '1rem 2rem 0',
+          padding: '0.9rem 1.15rem',
+          borderRadius: '10px',
+          background: 'var(--bg-panel)',
+          border: `1px solid ${chatColor}`,
+          display: 'flex',
+          flexDirection: isMobile ? 'column' : 'row',
+          justifyContent: 'space-between',
+          alignItems: isMobile ? 'flex-start' : 'center',
+          gap: '0.75rem',
+          boxShadow: '0 4px 16px rgba(0,0,0,0.12)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.65rem', flex: 1 }}>
+            <Compass size={19} color={chatColor} style={{ flexShrink: 0, marginTop: '0.15rem' }} />
+            <div>
+              <div style={{ fontWeight: '600', fontSize: '0.9rem', color: 'var(--text-main)' }}>
+                {workspaceNudge.title}
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.15rem', lineHeight: '1.4' }}>
+                {workspaceNudge.message}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {(workspaceNudge.actions || []).map((act) => (
+              <button
+                key={act.id}
+                onClick={() => handleNudgeAction(act)}
+                disabled={loading}
+                style={{
+                  padding: '0.45rem 0.8rem',
+                  borderRadius: '7px',
+                  fontSize: '0.8rem',
+                  fontWeight: '600',
+                  cursor: 'pointer',
+                  background: act.id === workspaceNudge.actions[0]?.id ? chatColor : 'transparent',
+                  color: act.id === workspaceNudge.actions[0]?.id ? '#ffffff' : 'var(--text-main)',
+                  border: `1px solid ${act.id === workspaceNudge.actions[0]?.id ? chatColor : 'var(--border)'}`
+                }}
+              >
+                {act.label}
+              </button>
+            ))}
+            <button
+              onClick={() => setNudgeDismissed(true)}
+              title="Dismiss suggestion"
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem' }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* CHAT STREAM */}
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: isMobile ? '1rem' : '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         {messages.length === 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.5rem', marginTop: '5vh' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.5rem', marginTop: '3vh' }}>
             <div style={{ background: 'rgba(99, 102, 241, 0.1)', padding: '1.5rem', borderRadius: '50%', border: '1px solid rgba(99, 102, 241, 0.2)' }}>
               <Sparkles size={48} color="var(--primary)" />
             </div>
             <div style={{ textAlign: 'center' }}>
               <h2 style={{ color: 'var(--text-main)', fontSize: '1.75rem', fontWeight: '700', marginBottom: '0.5rem' }}>Project Veda</h2>
-              <p style={{ color: 'var(--primary)', fontWeight: '500', letterSpacing: '1px', textTransform: 'uppercase', fontSize: '0.8rem' }}>Your Context-Aware AI Tutor</p>
+              <p style={{ color: 'var(--primary)', fontWeight: '500', letterSpacing: '1px', textTransform: 'uppercase', fontSize: '0.8rem' }}>Proactive Adaptive AI Tutor</p>
             </div>
           </div>
         )}
@@ -751,15 +969,57 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         <div ref={messagesEndRef} />
       </div>
 
+      {/* NON-BLOCKING EVENT-DRIVEN CONCEPT CHECK CARD (NEVER STEALS INPUT FOCUS) */}
+      {pendingCheckInCard && !isQuizOpen && (
+        <div style={{
+          flexShrink: 0,
+          margin: isMobile ? '0 1rem 0.5rem' : '0 auto 0.65rem',
+          width: isMobile ? 'auto' : '100%',
+          maxWidth: '800px',
+          padding: '0.75rem 1rem',
+          borderRadius: '10px',
+          background: 'var(--bg-panel)',
+          border: `1px solid ${chatColor}`,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '0.75rem',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.2)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.85rem', color: 'var(--text-main)' }}>
+            <Sparkles size={17} color={chatColor} style={{ flexShrink: 0 }} />
+            <span><strong>Quick Concept Check ready</strong> based on what we just covered.</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+            <button
+              onClick={handleAcceptCheckInCard}
+              style={{ background: chatColor, color: '#fff', border: 'none', padding: '0.4rem 0.8rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '600', cursor: 'pointer' }}
+            >
+              Take Check-In
+            </button>
+            <button
+              onClick={() => {
+                setProactiveCache(pendingCheckInCard);
+                setPendingCheckInCard(null);
+              }}
+              style={{ background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border)', padding: '0.4rem 0.65rem', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer' }}
+            >
+              Later
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* INPUT BAR */}
       <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1.5rem 2rem', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
         <div style={{ display: 'flex', gap: '0.5rem', maxWidth: '800px', margin: '0 auto' }}>
           <input 
+            ref={inputRef}
             style={{ flex: 1, padding: '1rem 1.25rem', fontSize: '1rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--border)', borderRadius: '8px', outline: 'none' }} 
             value={input} 
             onChange={(e) => {
               setInput(e.target.value);
-              clearReadingBuffer();
+              clearTimers();
             }} 
             onKeyDown={(e) => e.key === 'Enter' && handleSend()}
             placeholder={`Ask Veda...`}

@@ -1,13 +1,13 @@
 import os
-from google import genai
-from db_services import get_supabase, get_embedding 
 import json
+from google import genai
 from google.genai import types
+from db_services import get_supabase, get_embedding
 
-# Keep the Google Client ONLY for the actual AI chat responses
 client = genai.Client(
     api_key=os.environ.get("GEMINI_API_KEY")
 )
+
 
 def generate_with_failover_stream(prompt):
     response = client.models.generate_content_stream(
@@ -18,18 +18,199 @@ def generate_with_failover_stream(prompt):
         if chunk.text:
             yield chunk.text
 
-def ask_veda_stream(user_email, question, subject_name, chat_history, language="English"):
-    """The main chat function using Supabase pgvector for memory retrieval."""
-    
-    # 👇 ADDED A LOGGING STATEMENT! This will show up in your Render Logs!
-    print(f"🚀 VEDA TRIGGERED! Requested Language: {language}")
-    
-    supabase = get_supabase()
 
-    # Call the local model to convert the question into a vector
+def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
+    """Fetches and structures the student's concept_mastery state for adaptive tutoring."""
+    try:
+        supabase = get_supabase()
+        res = (
+            supabase.table("concept_mastery")
+            .select("concept_name, status, correct_count, total_attempts")
+            .eq("user_email", user_email)
+            .eq("workspace_id", workspace_id)
+            .execute()
+        )
+        rows = res.data or []
+    except Exception as e:
+        print(f"Mastery profile lookup error: {e}")
+        rows = []
+
+    weak, moderate, strong, untested = [], [], [], []
+    total_correct = 0
+    total_attempts = 0
+
+    for r in rows:
+        name = (r.get("concept_name") or "").replace("_", " ").strip()
+        if not name:
+            continue
+        status = r.get("status") or "Untested"
+        correct = r.get("correct_count") or 0
+        attempts = r.get("total_attempts") or 0
+        total_correct += correct
+        total_attempts += attempts
+
+        if status == "Weak":
+            weak.append(name)
+        elif status == "Moderate":
+            moderate.append(name)
+        elif status == "Strong":
+            strong.append(name)
+        else:
+            untested.append(name)
+
+    overall_accuracy = round((total_correct / total_attempts) * 100) if total_attempts > 0 else 0
+
+    return {
+        "has_concepts": len(rows) > 0,
+        "has_assessments": total_attempts > 0,
+        "overall_accuracy": overall_accuracy,
+        "weak": weak[:10],
+        "moderate": moderate[:5],
+        "strong": strong[:10],
+        "untested": untested[:10],
+        "total_concepts": len(rows),
+    }
+
+
+def _build_adaptive_pedagogy_block(profile: dict) -> str:
+    """Creates capped, edge-case-safe pedagogical adaptation instructions for Gemini."""
+    if not profile["has_concepts"] or not profile["has_assessments"]:
+        return """
+    ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
+    - No prior quiz performance data exists yet for this workspace.
+    - Use BALANCED GUIDED MODE: give clear, well-structured explanations grounded strictly in the notes, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
+    """
+
+    weak_str = ", ".join(profile["weak"]) if profile["weak"] else "None"
+    mod_str = ", ".join(profile["moderate"]) if profile["moderate"] else "None"
+    strong_str = ", ".join(profile["strong"]) if profile["strong"] else "None"
+
+    return f"""
+    ADAPTIVE PEDAGOGY PROFILE (LIVE LEARNER STATE):
+    - Overall Workspace Accuracy: {profile['overall_accuracy']}%
+    - Weak Concepts (Needs Scaffolding): {weak_str}
+    - Moderate Concepts (Developing): {mod_str}
+    - Strong Concepts (Mastered): {strong_str}
+
+    ADAPTIVE TEACHING RULES:
+    1. If the student's question touches any WEAK concept, switch to SCAFFOLDING MODE for that concept: break it down step-by-step from first principles, use simple analogies grounded in the notes, avoid sudden jargon jumps, and end with a gentle 1-line check-for-understanding question.
+    2. If the student's question touches any STRONG concept, switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
+    3. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
+    4. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Textbook Context below.
+    """
+
+
+def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language: str = "English") -> dict:
+    """Builds a context-aware proactive welcome/study nudge based on workspace files and concept_mastery."""
+    try:
+        supabase = get_supabase()
+        docs_res = (
+            supabase.table("veda_documents")
+            .select("source")
+            .eq("user_email", user_email)
+            .eq("subject", workspace_id)
+            .limit(20)
+            .execute()
+        )
+        sources = sorted({row["source"] for row in (docs_res.data or []) if row.get("source")})
+    except Exception as e:
+        print(f"Nudge document check error: {e}")
+        sources = []
+
+    if not sources:
+        return {
+            "status": "empty",
+            "mode": "onboarding",
+            "title": f"Welcome to {workspace_id}",
+            "message": "Upload your lecture notes, slides, or diagrams in the sidebar so I can map your concepts and build a personalized study plan.",
+            "actions": []
+        }
+
+    profile = get_learner_mastery_profile(user_email, workspace_id)
+
+    # Case 1: Student has Weak concepts -> Proactive Remediation Nudge
+    if profile["weak"]:
+        focus_concept = profile["weak"][0]
+        secondary = f" and {profile['weak'][1]}" if len(profile["weak"]) > 1 else ""
+        return {
+            "status": "ready",
+            "mode": "remediation",
+            "focus_concept": focus_concept,
+            "title": f"Priority Focus: {focus_concept.title()}",
+            "message": f"You're at {profile['overall_accuracy']}% overall accuracy in {workspace_id}. Let's strengthen {focus_concept}{secondary} with a quick step-by-step breakdown or targeted practice check.",
+            "actions": [
+                {
+                    "id": "scaffold_weak",
+                    "label": f"Explain {focus_concept.title()} Step-by-Step",
+                    "type": "prompt",
+                    "prompt": f"Can you walk me through {focus_concept} step-by-step using simple examples from my notes, and then test my understanding?"
+                },
+                {
+                    "id": "quiz_priority",
+                    "label": "Practice Weak Concepts",
+                    "type": "quiz"
+                }
+            ]
+        }
+
+    # Case 2: Student has Moderate or Untested concepts -> Guided Exploration / Diagnostic Nudge
+    if profile["moderate"] or profile["untested"]:
+        topic_pool = profile["moderate"] + profile["untested"]
+        top_topics = topic_pool[:3]
+        first_topic = top_topics[0]
+        topics_preview = ", ".join(t.title() for t in top_topics)
+        return {
+            "status": "ready",
+            "mode": "exploration",
+            "focus_concept": first_topic,
+            "title": "Ready to Study Your Notes",
+            "message": f"I've indexed {len(sources)} file(s) covering {topics_preview}. Would you like a guided walkthrough of {first_topic.title()} or a quick baseline check?",
+            "actions": [
+                {
+                    "id": "walkthrough_first",
+                    "label": f"Walk Me Through {first_topic.title()}",
+                    "type": "prompt",
+                    "prompt": f"Give me a clear, structured walkthrough of {first_topic} based on my uploaded notes."
+                },
+                {
+                    "id": "diagnostic_quiz",
+                    "label": "Quick Baseline Check",
+                    "type": "quiz"
+                }
+            ]
+        }
+
+    # Case 3: All concepts are Strong -> Mastery Challenge Nudge
+    top_strong = profile["strong"][0] if profile["strong"] else workspace_id
+    return {
+        "status": "ready",
+        "mode": "mastery",
+        "focus_concept": top_strong,
+        "title": f"Mastery Mode ({profile['overall_accuracy']}% Accuracy)",
+        "message": f"You've mastered all tracked concepts in {workspace_id}! Ready for an applied edge-case challenge or a rapid exam cheat sheet?",
+        "actions": [
+            {
+                "id": "mastery_challenge",
+                "label": "Challenge Me on Edge Cases",
+                "type": "prompt",
+                "prompt": f"Ask me an advanced, applied question testing edge cases and deeper connections across {workspace_id} from my notes."
+            },
+            {
+                "id": "study_guide",
+                "label": "Generate Exam Cheat Sheet",
+                "type": "study_guide"
+            }
+        ]
+    }
+
+
+def ask_veda_stream(user_email, question, subject_name, chat_history, language="English"):
+    """Main RAG chat stream enriched with live student concept_mastery adaptation."""
+    print(f"VEDA TRIGGERED! Requested Language: {language} | Workspace: {subject_name}")
+
+    supabase = get_supabase()
     query_embedding = get_embedding(question)
 
-    # Call our custom Supabase Search Function
     results = supabase.rpc(
         "match_veda_documents",
         {
@@ -39,44 +220,47 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
             "match_count": 4
         }
     ).execute()
-    
+
     if not results.data:
         yield f"I don't have any notes on '{subject_name}' in your personal records to answer this yet."
         return
-        
+
     context_parts = []
     for row in results.data:
         doc_text = row['content']
         source_name = row['source']
         context_parts.append(f"--- START SOURCE: {source_name} ---\n{doc_text}\n--- END SOURCE ---")
-        
+
     context = "\n\n".join(context_parts)
-    
+
     history_text = ""
     if chat_history:
         for msg in chat_history[-4:]:
             role = "Student" if msg["role"] == "user" else "Veda"
             history_text += f"{role}: {msg['content']}\n"
-            
-    # 👇 MASSIVELY UPDATED PROMPT TO PREVENT THE ENGLISH TEACHER HALLUCINATION
+
+    mastery_profile = get_learner_mastery_profile(user_email, subject_name)
+    adaptive_block = _build_adaptive_pedagogy_block(mastery_profile)
+
     prompt = f"""
-    You are Veda, an experienced, warm, and dedicated human-like teacher.
-    
-    🚨 STRICT MULTILINGUAL DIRECTIVE 🚨
-    You MUST speak, think, and respond completely in {language}. 
-    Under NO circumstances are you allowed to tell the student to "stick to English." 
-    Do NOT act like an English teacher. If the requested language is {language}, you are a native {language} teacher.
-    Even though the Textbook Context below is written in English, you MUST translate your answers and explanations into {language}.
+    You are Veda, an experienced, warm, and adaptive human-like AI tutor.
+
+    STRICT MULTILINGUAL DIRECTIVE:
+    You MUST speak, think, and respond completely in {language}.
+    Under NO circumstances are you allowed to tell the student to "stick to English."
+    Even though the Textbook Context below may be written in English, you MUST translate your answers and explanations into {language}.
+
+    {adaptive_block}
 
     BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
-    If the student is greeting you, asking how you are, or chatting casually, respond like a kind, supportive teacher entirely in {language}. Do not include citations for these messages.
+    If the student is greeting you, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
     BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
-    Answer using ONLY the provided textbook context below. Translate the concepts into {language} so the student can understand them natively.
-    If a factual question cannot be answered from the notes, politely state in {language} that you couldn't find it.
+    Answer using ONLY the provided Textbook Context below. Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
+    If a factual question cannot be answered from the notes, politely state in {language} that you couldn't find it in their uploaded notes.
 
     CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
-    If you used the textbook context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response. 
+    If you used the Textbook Context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response.
     Format it exactly like this: *(Sources: filename1.pdf, filename2.pdf)*
 
     Previous Conversation Context:
@@ -103,6 +287,7 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
         else:
             yield f"\n\n*(System Note: An AI connection error occurred: {error_msg})*"
 
+
 def extract_concepts(text_content: str) -> list:
     """Analyzes document text and extracts core learning concepts."""
     try:
@@ -119,7 +304,7 @@ def extract_concepts(text_content: str) -> list:
         Text:
         {text_content[:30000]}
         """
-        
+
         response = client.models.generate_content(
             model='gemini-3.5-flash-lite',
             contents=prompt,
@@ -127,10 +312,10 @@ def extract_concepts(text_content: str) -> list:
                 response_mime_type="application/json",
             )
         )
-        
+
         concepts = json.loads(response.text)
         return concepts if isinstance(concepts, list) else []
-        
+
     except Exception as e:
         print(f"Concept Extraction Error: {e}")
         return []
