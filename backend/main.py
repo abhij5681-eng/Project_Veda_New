@@ -94,7 +94,7 @@ class TtsReq(BaseModel):
     language: str = "English"
 
 TTS_VOICE_MAP = {
-    "English": "en-IN-NeerjaNeural",      # Natural Indian English neural voice (or "en-US-AriaNeural")
+    "English": "en-IN-NeerjaNeural",
     "Spanish": "es-ES-ElviraNeural",
     "French": "fr-FR-DeniseNeural",
     "German": "de-DE-KatjaNeural",
@@ -218,6 +218,12 @@ def fetch_inventory(user_email: str):
 @app.delete("/api/workspace")
 def remove_workspace(subject: str, user_email: str):
     delete_workspace(subject, user_email)
+    try:
+        supabase = get_supabase()
+        supabase.table("concept_mastery").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
+        supabase.table("quiz_sessions").delete().eq("user_id", user_email).eq("workspace_id", subject).execute()
+    except Exception as e:
+        print(f"Warning: Secondary workspace cleanup error: {e}")
     return {"status": "workspace deleted"}
 
 @app.post("/api/upload")
@@ -268,19 +274,25 @@ async def upload_file(
             concepts = extract_concepts(full_text)
             
             if concepts:
+                now_iso = datetime.now(timezone.utc).isoformat()
                 concept_rows = [
                     {
                         "user_email": user_email,
                         "workspace_id": subject,
-                        "concept_name": concept,
+                        "concept_name": concept.strip(),
                         "status": "Untested",
                         "correct_count": 0,
-                        "total_attempts": 0
+                        "total_attempts": 0,
+                        "updated_at": now_iso
                     }
-                    for concept in concepts
+                    for concept in concepts if concept and concept.strip()
                 ]
-                supabase.table("concept_mastery").upsert(concept_rows).execute()
-                print(f"✅ Extracted and saved {len(concepts)} concepts to database!")
+                supabase.table("concept_mastery").upsert(
+                    concept_rows,
+                    on_conflict="user_email,workspace_id,concept_name",
+                    ignore_duplicates=True
+                ).execute()
+                print(f"✅ Extracted and saved {len(concept_rows)} concepts to database!")
         except Exception as e:
             print(f"Warning: Concept extraction failed: {e}")
             
@@ -378,20 +390,3 @@ def generate_tool(req: ToolReq):
         save_chat_message(req.user_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
-
-@app.post("/api/tts")
-def text_to_speech(req: TtsReq):
-    clean_text = _clean_text_for_tts(req.text)
-    if not clean_text:
-        raise HTTPException(status_code=400, detail="No readable text provided.")
-
-    lang_code = TTS_LANGUAGE_MAP.get(req.language, "en")
-    try:
-        tts = gTTS(text=clean_text, lang=lang_code, slow=False)
-        mp3_fp = io.BytesIO()
-        tts.write_to_fp(mp3_fp)
-        mp3_fp.seek(0)
-        return StreamingResponse(mp3_fp, media_type="audio/mpeg")
-    except Exception as e:
-        print(f"TTS Error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate speech: {str(e)}")
