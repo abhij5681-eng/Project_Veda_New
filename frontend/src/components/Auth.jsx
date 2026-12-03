@@ -12,7 +12,6 @@ export default function Auth({ onLoginSuccess }) {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // ... [Keep your existing handleLogin, handleSendOtp, and handleVerifyOtp functions exactly the same] ...
   const handleLogin = async (e) => {
     e.preventDefault(); setLoading(true); setError('');
     try { const res = await loginUser(email, password); onLoginSuccess(res.user_email); } 
@@ -36,22 +35,95 @@ export default function Auth({ onLoginSuccess }) {
   };
 
   return (
-    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', padding: '1rem' }}>
-      <div style={{ background: 'var(--bg-panel)', padding: '2.5rem', borderRadius: '16px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)', width: '100%', maxWidth: '420px', border: '1px solid var(--border)' }}>
+    <div style={{
+      display: 'flex',
+      justifyContent: 'center',
+      alignItems: 'center',
+      minHeight: '100vh',
+      padding: '1rem',
+      background: 'var(--bg-main, var(--bg-dark))',
+      color: 'var(--text-main)'
+    }}>
+      <div style={{
+        background: 'var(--bg-panel)',
+        color: 'var(--text-main)',
+        padding: '2.5rem',
+        borderRadius: '16px',
+        boxShadow: '0 20px 40px -12px rgba(0, 0, 0, 0.25)',
+        width: '100%',
+        maxWidth: '420px',
+        border: '1px solid var(--border)'
+      }}>
         
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '2rem' }}>
-          <div style={{ background: 'rgba(99, 102, 241, 0.1)', padding: '1rem', borderRadius: '50%', marginBottom: '1rem' }}>
-            <GraduationCap size={40} color="var(--primary)" />
+          <div style={{
+            background: 'rgba(99, 102, 241, 0.14)',
+            padding: '1rem',
+            borderRadius: '50%',
+            marginBottom: '1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          }}>
+            <GraduationCap size={40} color="#6366f1" />
           </div>
-          <h2 style={{ fontSize: '1.5rem', fontWeight: '600' }}>Project Veda</h2>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.25rem' }}>Your personal AI tutor</p>
+          <h2 style={{ fontSize: '1.5rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
+            Project Veda
+          </h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.25rem' }}>
+            Your personal AI tutor
+          </p>
         </div>
         
-        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', background: 'rgba(0,0,0,0.2)', padding: '0.3rem', borderRadius: '10px' }}>
-          <button onClick={() => { setIsLoginTab(true); setError(''); setMessage(''); }} style={{ flex: 1, background: isLoginTab ? 'var(--bg-panel)' : 'transparent', color: isLoginTab ? 'white' : 'var(--text-muted)', boxShadow: isLoginTab ? '0 2px 5px rgba(0,0,0,0.2)' : 'none' }}>
+        <div style={{
+          display: 'flex',
+          gap: '0.5rem',
+          marginBottom: '1.5rem',
+          background: 'rgba(128, 128, 128, 0.14)',
+          padding: '0.3rem',
+          borderRadius: '10px',
+          border: '1px solid var(--border)'
+        }}>
+          <button
+            type="button"
+            onClick={() => { setIsLoginTab(true); setError(''); setMessage(''); }}
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.45rem',
+              padding: '0.55rem 0.75rem',
+              borderRadius: '8px',
+              border: 'none',
+              fontWeight: isLoginTab ? '600' : '500',
+              background: isLoginTab ? 'var(--bg-panel)' : 'transparent',
+              color: isLoginTab ? 'var(--text-main)' : 'var(--text-muted)',
+              boxShadow: isLoginTab ? '0 2px 6px rgba(0,0,0,0.15)' : 'none',
+              cursor: 'pointer'
+            }}
+          >
             <LogIn size={18} /> Log In
           </button>
-          <button onClick={() => { setIsLoginTab(false); setError(''); setMessage(''); setSignupStage('details'); }} style={{ flex: 1, background: !isLoginTab ? 'var(--bg-panel)' : 'transparent', color: !isLoginTab ? 'white' : 'var(--text-muted)', boxShadow: !isLoginTab ? '0 2px 5px rgba(0,0,0,0.2)' : 'none' }}>
+          <button
+            type="button"
+            onClick={() => { setIsLoginTab(false); setError(''); setMessage(''); setSignupStage('details'); }}
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.45rem',
+              padding: '0.55rem 0.75rem',
+              borderRadius: '8px',
+              border: 'none',
+              fontWeight: !isLoginTab ? '600' : '500',
+              background: !isLoginTab ? 'var(--bg-panel)' : 'transparent',
+              color: !isLoginTab ? 'var(--text-main)' : 'var(--text-muted)',
+              boxShadow: !isLoginTab ? '0 2px 6px rgba(0,0,0,0.15)' : 'none',
+              cursor: 'pointer'
+            }}
+          >
             <UserPlus size={18} /> Sign Up
           </button>
         </div>
