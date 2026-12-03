@@ -27,8 +27,53 @@ import {
   AlertTriangle,
   CircleDashed,
   BellOff,
-  Compass
+  Compass,
+  Eye,
+  EyeOff,
+  Copy,
+  Check
 } from 'lucide-react';
+
+const AnswerSpoiler = ({ answerText, chatColor, renderInline }) => {
+  const [revealed, setRevealed] = useState(false);
+
+  return (
+    <div style={{ marginTop: '0.35rem', paddingLeft: '1.25rem' }}>
+      <button
+        type="button"
+        onClick={() => setRevealed((prev) => !prev)}
+        style={{
+          background: revealed ? 'rgba(16, 185, 129, 0.12)' : 'rgba(128, 128, 128, 0.14)',
+          border: `1px solid ${revealed ? '#10b981' : 'var(--border)'}`,
+          color: revealed ? '#10b981' : chatColor,
+          padding: '0.3rem 0.7rem',
+          borderRadius: '6px',
+          fontSize: '0.78rem',
+          fontWeight: '600',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '0.35rem',
+          cursor: 'pointer'
+        }}
+      >
+        {revealed ? <><EyeOff size={13} /> Hide Answer</> : <><Eye size={13} /> Reveal Answer</>}
+      </button>
+      {revealed && (
+        <div style={{
+          marginTop: '0.45rem',
+          padding: '0.65rem 0.85rem',
+          borderRadius: '8px',
+          background: 'rgba(16, 185, 129, 0.08)',
+          borderLeft: '3px solid #10b981',
+          color: 'var(--text-main)',
+          fontSize: '0.92rem'
+        }}>
+          {renderInline(answerText)}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const TypewriterMessage = ({ content, isLast, loading, formatMessage }) => {
   const [displayed, setDisplayed] = useState(content);
@@ -77,6 +122,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
   const [editingIndex, setEditingIndex] = useState(null);
   const [editValue, setEditValue] = useState('');
+  const [copiedIndex, setCopiedIndex] = useState(null);
 
   // TTS Playback States
   const [playingIndex, setPlayingIndex] = useState(null);
@@ -151,6 +197,16 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     } catch (err) {
       console.error("TTS playback error:", err);
       stopAudio();
+    }
+  };
+
+  const handleCopyGuide = async (index, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIndex(index);
+      setTimeout(() => setCopiedIndex(null), 2000);
+    } catch (err) {
+      console.error("Clipboard copy failed:", err);
     }
   };
 
@@ -275,7 +331,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     };
   }, [activeSubject, userEmail, messages.length, snoozeCheckIns, proactiveCache, language]);
 
-  // Inline bold & italic parser (safe against unclosed streaming tags)
+  // Inline bold & italic parser
   const renderInlineFormatting = (text) => {
     if (!text) return null;
     const parts = text.split(/(\*\*[^*]+?\*\*|\*[^*]+?\*)/g);
@@ -284,13 +340,13 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         return <strong key={idx} style={{ fontWeight: '700', color: 'inherit' }}>{part.slice(2, -2)}</strong>;
       }
       if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-        return <em key={idx} style={{ fontStyle: 'italic', opacity: 0.9 }}>{part.slice(1, -1)}</em>;
+        return <em key={idx} style={{ fontStyle: 'italic', opacity: 0.92 }}>{part.slice(1, -1)}</em>;
       }
       return <span key={idx}>{part}</span>;
     });
   };
 
-  // Rich Structured Markdown Renderer
+  // Rich Structured Markdown & Active-Recall Renderer
   const formatMessage = (text) => {
     if (!text) return null;
     let cleanText = text;
@@ -323,16 +379,17 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             const titleText = trimmed.slice(3);
             const isPriority = /priority|remediation|weak/i.test(titleText);
             const isCheat = /cheat|mastered|rapid/i.test(titleText);
-            const accent = isPriority ? '#ef4444' : isCheat ? '#10b981' : chatColor;
+            const isRecall = /active-recall|recall|check/i.test(titleText);
+            const accent = isPriority ? '#ef4444' : isCheat ? '#10b981' : isRecall ? '#f59e0b' : chatColor;
 
             return (
               <div key={idx} style={{
-                marginTop: '0.65rem',
+                marginTop: '0.75rem',
                 paddingBottom: '0.3rem',
                 borderBottom: `1px solid ${accent}44`,
                 display: 'flex',
                 alignItems: 'center',
-                gap: '0.45rem'
+                gap: '0.5rem'
               }}>
                 <span style={{ width: '4px', height: '16px', borderRadius: '2px', backgroundColor: accent, display: 'inline-block', flexShrink: 0 }} />
                 <h3 style={{ fontSize: '1.08rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
@@ -347,6 +404,19 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
               <h2 key={idx} style={{ fontSize: '1.22rem', fontWeight: '800', color: chatColor, margin: '0.2rem 0 0.35rem' }}>
                 {renderInlineFormatting(trimmed.slice(2))}
               </h2>
+            );
+          }
+
+          // Interactive Active-Recall Answer Spoiler (- Answer: ...)
+          const answerMatch = trimmed.match(/^[-*•]?\s*\*?\*?Answer:\*?\*?\s*(.+)$/i);
+          if (answerMatch) {
+            return (
+              <AnswerSpoiler
+                key={idx}
+                answerText={answerMatch[1]}
+                chatColor={chatColor}
+                renderInline={renderInlineFormatting}
+              />
             );
           }
 
@@ -1066,24 +1136,44 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                       </button>
 
                       {isStudyGuide && (
-                        <button
-                          onClick={handlePracticeAdaptive}
-                          style={{
-                            background: 'transparent',
-                            border: `1px solid ${chatColor}`,
-                            color: chatColor,
-                            fontSize: '0.75rem',
-                            fontWeight: '600',
-                            padding: '0.25rem 0.65rem',
-                            borderRadius: '6px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.3rem',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <Sparkles size={12} /> Practice Priority Concepts
-                        </button>
+                        <>
+                          <button
+                            onClick={() => handleCopyGuide(i, m.content)}
+                            style={{
+                              background: 'transparent',
+                              border: '1px solid var(--border)',
+                              color: copiedIndex === i ? '#10b981' : 'var(--text-muted)',
+                              fontSize: '0.75rem',
+                              padding: '0.25rem 0.6rem',
+                              borderRadius: '6px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.3rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {copiedIndex === i ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy Guide</>}
+                          </button>
+
+                          <button
+                            onClick={handlePracticeAdaptive}
+                            style={{
+                              background: 'transparent',
+                              border: `1px solid ${chatColor}`,
+                              color: chatColor,
+                              fontSize: '0.75rem',
+                              fontWeight: '600',
+                              padding: '0.25rem 0.65rem',
+                              borderRadius: '6px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.3rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <Sparkles size={12} /> Practice Priority Concepts
+                          </button>
+                        </>
                       )}
                     </div>
                   )}
