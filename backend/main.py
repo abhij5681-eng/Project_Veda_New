@@ -121,9 +121,15 @@ TTS_VOICE_MAP = {
 }
 
 def _clean_text_for_tts(raw_text: str) -> str:
+    # 1. Remove source citations like *(Sources: file.pdf)*
     text = re.sub(r'\*\(Sources?:.*?\)\*', '', raw_text, flags=re.IGNORECASE)
+    # 2. Remove horizontal divider lines (--- or ***)
+    text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
+    # 3. Strip Markdown formatting symbols (*, #, _, `)
     text = re.sub(r'[*#_`~]+', '', text)
-    text = re.sub(r'^\s*[-•]\s+', '', text, flags=re.MULTILINE)
+    # 4. Turn bullet prefixes into clean sentences
+    text = re.sub(r'^\s*[-•◦]\s+', '', text, flags=re.MULTILINE)
+    # 5. Ensure each line ends with punctuation for natural neural TTS pauses
     lines = []
     for line in text.splitlines():
         line = line.strip()
@@ -387,47 +393,33 @@ def generate_tool(req: ToolReq):
         {subject_text[:30000]}"""
     else:
         profile = get_learner_mastery_profile(req.user_email, req.subject)
+        weak_list = ", ".join(profile["weak"]) if profile["weak"] else "None"
+        mod_list = ", ".join(profile["moderate"]) if profile["moderate"] else "None"
+        untested_list = ", ".join(profile["untested"]) if profile["untested"] else "None"
+        strong_list = ", ".join(profile["strong"]) if profile["strong"] else "None"
 
-        if not profile["has_assessments"]:
-            # Edge Case Guard: All concepts are untested -> standard structured study guide
-            prompt = f"""You are Veda, an adaptive AI tutor. Generate a clear, structured Study Guide with:
-1. **Main Themes**
-2. **Core Concepts** (step-by-step explanations grounded in the notes)
-3. **Critical Takeaways**
+        prompt = f"""You are Veda, a proactive adaptive AI tutor. Generate a structured **Adaptive Study Guide** for the workspace "{req.subject}" strictly grounded in the student's uploaded notes below.
 
-You MUST write the entire study guide and all headings in {req.language}, grounded strictly in the notes below:
-
-{subject_text[:30000]}"""
-        elif not profile["weak"] and not profile["moderate"] and not profile["untested"]:
-            # Edge Case Guard: 100% Strong -> Exam Synthesis & Edge-Case Review
-            strong_list = ", ".join(profile["strong"])
-            prompt = f"""You are Veda, an adaptive AI tutor. This student has achieved mastery ({profile['overall_accuracy']}% accuracy) across: {strong_list}.
-Generate an **Exam-Ready Synthesis & Edge-Case Study Guide** with:
-1. **Cross-Concept Connections & System Trade-Offs**
-2. **Tricky Edge Cases & Pitfalls to Watch For**
-3. **High-Density Rapid Revision Cheat Sheet**
-
-Translate all concept names and write the entire guide in {req.language}, grounded strictly in the notes below:
-
-{subject_text[:30000]}"""
-        else:
-            # Personalized 3-Tier Adaptive Study Guide
-            weak_list = ", ".join(profile["weak"]) if profile["weak"] else "None"
-            mod_list = ", ".join(profile["moderate"] + profile["untested"]) if (profile["moderate"] or profile["untested"]) else "None"
-            strong_list = ", ".join(profile["strong"]) if profile["strong"] else "None"
-
-            prompt = f"""You are Veda, an adaptive AI tutor. Generate a **Personalized Adaptive Study Guide** tailored to this student's mastery data (Overall Accuracy: {profile['overall_accuracy']}%):
+STUDENT MASTERY TELEMETRY:
+- Overall Accuracy: {profile['overall_accuracy']}%
 - Weak Concepts (Need Deep Remediation): {weak_list}
-- Moderate / Untested Concepts (Need Consolidation): {mod_list}
+- Moderate Concepts (Need Reinforcement): {mod_list}
+- Untested Concepts (Not Quizzed Yet): {untested_list}
 - Strong Concepts (Already Mastered): {strong_list}
 
-Structure the guide into these exact sections (omit a section only if its concept list is "None"):
-1. **Priority Remediation (Focus Areas):** Give simple, step-by-step explanations, intuitive breakdowns, and common pitfalls for the Weak concepts.
-2. **Core Consolidation:** Provide clear, structured summaries and key rules for the Moderate/Untested concepts.
-3. **Quick-Revision Cheat Sheet:** Provide ultra-concise bullet takeaways for the Strong concepts so the student doesn't waste time re-reading mastered basics.
+FORMATTING & PEDAGOGY RULES:
+1. Start the very first line with `# Adaptive Study Guide: {req.subject}` (translated into {req.language}).
+2. Write the entire guide, all headings, and all translated concept names in {req.language}.
+3. Use clean Markdown headings (`#`, `##`, `###`), bullet points (`-`), and numbered steps (`1.`). Do NOT use raw ASCII art, tables, or code fences.
+4. STRICT RAG GROUNDING: Every definition, step, example, and trap MUST come strictly from the Uploaded Notes below. Never invent outside facts or pad sections if the notes are brief.
+5. Organize dynamically based on telemetry (omit a tier if its concept list is "None"):
+   - **If Weak Concepts exist:** Start with `## Priority Remediation (Weak Areas)` providing step-by-step intuitive breakdowns, concrete examples from the notes, and a **Common Exam/Viva Trap** for each weak concept.
+   - **If Moderate or Untested Concepts exist:** Include `## Core Concept Roadmap` covering those concepts with clear definitions, key steps/comparisons, and practical takeaways from the notes.
+   - **If Strong Concepts exist:** Include `## Rapid Revision Cheat Sheet (Mastered)` with concise bullet points and edge cases so the student skips redundant basics.
+   - **If no concepts were extracted yet:** Organize into `## Main Themes`, `## Core Concepts`, and `## Critical Takeaways`.
+   - End with `## Quick Active-Recall Check` containing 2 short self-check questions grounded in the notes with brief answers right below them.
 
-Translate all concept titles and write the entire guide in {req.language}, grounded strictly in the notes below:
-
+Uploaded Notes ({req.subject}):
 {subject_text[:30000]}"""
 
     def event_generator():

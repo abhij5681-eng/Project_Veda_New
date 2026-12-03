@@ -40,8 +40,8 @@ const TypewriterMessage = ({ content, isLast, loading, formatMessage }) => {
     }
     if (content.length > displayed.length) {
       const timeout = setTimeout(() => {
-        setDisplayed(content.slice(0, displayed.length + 2));
-      }, 15); 
+        setDisplayed(content.slice(0, displayed.length + 6));
+      }, 12); 
       return () => clearTimeout(timeout);
     }
   }, [content, displayed, isLast, loading]);
@@ -169,7 +169,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     if (!userEmail || !targetSubject) return;
     try {
       const nudge = await getProactiveNudge(userEmail, targetSubject, language);
-      // Race-condition guard: ignore if user switched workspaces while request was in flight
       if (activeSubjectRef.current === targetSubject) {
         setWorkspaceNudge(nudge);
         setNudgeDismissed(false);
@@ -239,7 +238,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [messages, loading, pendingCheckInCard]);
 
-  // 3-Minute Fallback Idle Timer (only if user isn't typing, streaming, or snoozed)
+  // 3-Minute Fallback Idle Timer
   useEffect(() => {
     if (!activeSubject || !userEmail || snoozeCheckIns || messages.length === 0) return;
 
@@ -276,19 +275,108 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     };
   }, [activeSubject, userEmail, messages.length, snoozeCheckIns, proactiveCache, language]);
 
+  // Inline bold & italic parser (safe against unclosed streaming tags)
+  const renderInlineFormatting = (text) => {
+    if (!text) return null;
+    const parts = text.split(/(\*\*[^*]+?\*\*|\*[^*]+?\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return <strong key={idx} style={{ fontWeight: '700', color: 'inherit' }}>{part.slice(2, -2)}</strong>;
+      }
+      if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+        return <em key={idx} style={{ fontStyle: 'italic', opacity: 0.9 }}>{part.slice(1, -1)}</em>;
+      }
+      return <span key={idx}>{part}</span>;
+    });
+  };
+
+  // Rich Structured Markdown Renderer
   const formatMessage = (text) => {
     if (!text) return null;
     let cleanText = text;
     if (cleanText.startsWith('{"result":"')) {
-      cleanText = cleanText.replace(/^{"result":"/, '').replace(/"}$/, '').replace(/\\n/g, '\n').replace(/\\"/g, '"');       
+      cleanText = cleanText.replace(/^{"result":"/, '').replace(/"}$/, '').replace(/\\n/g, '\n').replace(/\\"/g, '"');
     }
-    const parts = cleanText.split(/(\*\*.*?\*\*)/g);
-    return parts.map((part, index) => {
-      if (part.startsWith('**') && part.endsWith('**')) {
-        return <strong key={index} style={{ fontWeight: '700', color: 'inherit' }}>{part.slice(2, -2)}</strong>;
-      }
-      return <span key={index}>{part}</span>;
-    });
+
+    const lines = cleanText.split('\n');
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', lineHeight: '1.6' }}>
+        {lines.map((rawLine, idx) => {
+          const trimmed = rawLine.trim();
+          if (!trimmed) {
+            return <div key={idx} style={{ height: '0.2rem' }} />;
+          }
+
+          if (trimmed === '---' || trimmed === '***') {
+            return <hr key={idx} style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '0.5rem 0' }} />;
+          }
+
+          if (trimmed.startsWith('### ')) {
+            return (
+              <h4 key={idx} style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-main)', marginTop: '0.5rem', marginBottom: '0.1rem' }}>
+                {renderInlineFormatting(trimmed.slice(4))}
+              </h4>
+            );
+          }
+
+          if (trimmed.startsWith('## ')) {
+            const titleText = trimmed.slice(3);
+            const isPriority = /priority|remediation|weak/i.test(titleText);
+            const isCheat = /cheat|mastered|rapid/i.test(titleText);
+            const accent = isPriority ? '#ef4444' : isCheat ? '#10b981' : chatColor;
+
+            return (
+              <div key={idx} style={{
+                marginTop: '0.65rem',
+                paddingBottom: '0.3rem',
+                borderBottom: `1px solid ${accent}44`,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.45rem'
+              }}>
+                <span style={{ width: '4px', height: '16px', borderRadius: '2px', backgroundColor: accent, display: 'inline-block', flexShrink: 0 }} />
+                <h3 style={{ fontSize: '1.08rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
+                  {renderInlineFormatting(titleText)}
+                </h3>
+              </div>
+            );
+          }
+
+          if (trimmed.startsWith('# ')) {
+            return (
+              <h2 key={idx} style={{ fontSize: '1.22rem', fontWeight: '800', color: chatColor, margin: '0.2rem 0 0.35rem' }}>
+                {renderInlineFormatting(trimmed.slice(2))}
+              </h2>
+            );
+          }
+
+          const leadingSpaces = rawLine.search(/\S/);
+          const isNested = leadingSpaces >= 2;
+
+          if (/^[-*•]\s+/.test(trimmed)) {
+            const itemText = trimmed.replace(/^[-*•]\s+/, '');
+            return (
+              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '0.55rem', paddingLeft: isNested ? '1.35rem' : '0.35rem' }}>
+                <span style={{ color: chatColor, fontWeight: '700', lineHeight: '1.5' }}>{isNested ? '◦' : '•'}</span>
+                <div style={{ flex: 1 }}>{renderInlineFormatting(itemText)}</div>
+              </div>
+            );
+          }
+
+          const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+          if (numMatch) {
+            return (
+              <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '0.55rem', paddingLeft: isNested ? '1.35rem' : '0.35rem' }}>
+                <span style={{ color: chatColor, fontWeight: '700', minWidth: '1.25rem' }}>{numMatch[1]}</span>
+                <div style={{ flex: 1 }}>{renderInlineFormatting(numMatch[2])}</div>
+              </div>
+            );
+          }
+
+          return <div key={idx}>{renderInlineFormatting(rawLine)}</div>;
+        })}
+      </div>
+    );
   };
 
   const handleSend = async (overrideText = null) => {
@@ -317,8 +405,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       setMessageCountSinceCheckIn(nextCount);
       const secondsSinceLastQuiz = (Date.now() - lastQuizTime) / 1000;
 
-      // Event-Driven Post-Explanation Check-In:
-      // Pre-fetch on 1st turn, surface non-blocking check-in card after 2nd explanation (with 90s cooldown)
       if (!snoozeRef.current && nextCount >= 2 && secondsSinceLastQuiz >= 90) {
         const recentContext = [...messages, { role: 'user', content: userQ }].slice(-4);
         const questionPromise = proactiveCache
@@ -335,7 +421,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
               !isQuizOpenRef.current
             ) {
               clearTimers();
-              // Gentle 4-second reading buffer; surfaces non-blocking card instead of stealing input focus
               readingBufferRef.current = setTimeout(() => {
                 if (activeSubjectRef.current === targetSubject && !isQuizOpenRef.current) {
                   setPendingCheckInCard(data);
@@ -500,12 +585,16 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     stopAudio();
     setPendingCheckInCard(null);
     setLoading(true);
-    setMessages((prev) => [...prev, { role: 'user', content: "Please generate my personalized adaptive study guide." }, { role: 'assistant', content: '' }]);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: "Please generate my personalized adaptive study guide." },
+      { role: 'assistant', content: '', isStudyGuide: true }
+    ]);
     
     try {
       await generateToolStream(userEmail, activeSubject, toolType, (fullText) => {
         setMessages((prev) => {
-          const last = { ...prev[prev.length - 1] };
+          const last = { ...prev[prev.length - 1], isStudyGuide: true };
           last.content = fullText;
           return [...prev.slice(0, -1), last];
         });
@@ -821,7 +910,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         </div>
       </div>
 
-      {/* PROACTIVE WORKSPACE STUDY NUDGE BANNER (EPHEMERAL — ZERO DB POLLUTION) */}
+      {/* PROACTIVE WORKSPACE STUDY NUDGE BANNER */}
       {workspaceNudge && !nudgeDismissed && (
         <div style={{
           flexShrink: 0,
@@ -893,83 +982,120 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           </div>
         )}
 
-        {messages.map((m, i) => (
-          <div key={i} style={{ display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
-            {m.role === 'user' ? (
-              editingIndex === i ? (
-                <div style={{ width: '100%', maxWidth: '80%', background: 'var(--bg-panel)', padding: '1rem', borderRadius: '12px', border: '1px solid var(--border)' }}>
-                  <textarea 
-                    value={editValue} 
-                    onChange={(e) => setEditValue(e.target.value)}
-                    style={{ width: '100%', background: 'var(--bg-dark)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.75rem', borderRadius: '8px', minHeight: '80px', resize: 'vertical', marginBottom: '0.5rem', outline: 'none' }}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                    <button onClick={() => setEditingIndex(null)} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.4rem 0.8rem', cursor: 'pointer' }}>Cancel</button>
-                    <button onClick={() => handleSaveEdit(i)} className="btn-primary" style={{ padding: '0.4rem 0.8rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>Save & Submit</button>
+        {messages.map((m, i) => {
+          const isStudyGuide = Boolean(
+            m.role === 'assistant' &&
+            (m.isStudyGuide || (m.content && /^#\s+(Adaptive\s+)?Study Guide/i.test(m.content.trim())))
+          );
+
+          return (
+            <div key={i} style={{ display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
+              {m.role === 'user' ? (
+                editingIndex === i ? (
+                  <div style={{ width: '100%', maxWidth: '80%', background: 'var(--bg-panel)', padding: '1rem', borderRadius: '12px', border: '1px solid var(--border)' }}>
+                    <textarea 
+                      value={editValue} 
+                      onChange={(e) => setEditValue(e.target.value)}
+                      style={{ width: '100%', background: 'var(--bg-dark)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.75rem', borderRadius: '8px', minHeight: '80px', resize: 'vertical', marginBottom: '0.5rem', outline: 'none' }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                      <button onClick={() => setEditingIndex(null)} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.4rem 0.8rem', cursor: 'pointer' }}>Cancel</button>
+                      <button onClick={() => handleSaveEdit(i)} className="btn-primary" style={{ padding: '0.4rem 0.8rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>Save & Submit</button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem', maxWidth: '80%' }}>
+                    <div className="chat-bubble chat-user" style={{ backgroundColor: chatColor, color: '#ffffff' }}>
+                      {formatMessage(m.content)}
+                    </div>
+                    <button 
+                      onClick={() => { setEditingIndex(i); setEditValue(m.content); }} 
+                      style={{ background: 'transparent', color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}
+                    >
+                      <Pencil size={12} /> Edit
+                    </button>
+                  </div>
+                )
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem', maxWidth: '80%' }}>
-                  <div className="chat-bubble chat-user" style={{ backgroundColor: chatColor, color: '#ffffff' }}>
-                    {formatMessage(m.content)}
-                  </div>
-                  <button 
-                    onClick={() => { setEditingIndex(i); setEditValue(m.content); }} 
-                    style={{ background: 'transparent', color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}
-                  >
-                    <Pencil size={12} /> Edit
-                  </button>
-                </div>
-              )
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.35rem', maxWidth: '80%' }}>
-                <div className="chat-bubble chat-veda" style={{ maxWidth: '100%' }}>
-                  <TypewriterMessage 
-                    content={m.content} 
-                    isLast={i === messages.length - 1} 
-                    loading={loading} 
-                    formatMessage={formatMessage} 
-                  />
-                </div>
-                {m.content && !(i === messages.length - 1 && loading) && (
-                  <button
-                    onClick={() => handleToggleSpeech(i, m.content)}
-                    disabled={ttsLoadingIndex === i}
-                    title={playingIndex === i ? "Stop reading" : "Read aloud"}
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.45rem', maxWidth: isStudyGuide ? '92%' : '82%' }}>
+                  <div
+                    className="chat-bubble chat-veda"
                     style={{
-                      background: 'transparent',
-                      color: playingIndex === i ? chatColor : 'var(--text-muted)',
-                      fontSize: '0.75rem',
-                      padding: '0.15rem 0.25rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.3rem',
-                      cursor: 'pointer'
+                      maxWidth: '100%',
+                      borderLeft: isStudyGuide ? `4px solid ${chatColor}` : undefined,
+                      padding: isStudyGuide ? '1.25rem 1.5rem' : undefined
                     }}
                   >
-                    {ttsLoadingIndex === i ? (
-                      <>
-                        <Loader2 size={13} /> Loading audio...
-                      </>
-                    ) : playingIndex === i ? (
-                      <>
-                        <Square size={12} /> Stop
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 size={14} /> Listen
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        ))}
+                    <TypewriterMessage 
+                      content={m.content} 
+                      isLast={i === messages.length - 1} 
+                      loading={loading} 
+                      formatMessage={formatMessage} 
+                    />
+                  </div>
+                  {m.content && !(i === messages.length - 1 && loading) && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                      <button
+                        onClick={() => handleToggleSpeech(i, m.content)}
+                        disabled={ttsLoadingIndex === i}
+                        title={playingIndex === i ? "Stop reading" : "Read aloud"}
+                        style={{
+                          background: 'transparent',
+                          color: playingIndex === i ? chatColor : 'var(--text-muted)',
+                          fontSize: '0.75rem',
+                          padding: '0.15rem 0.25rem',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '0.3rem',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {ttsLoadingIndex === i ? (
+                          <>
+                            <Loader2 size={13} /> Loading audio...
+                          </>
+                        ) : playingIndex === i ? (
+                          <>
+                            <Square size={12} /> Stop
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 size={14} /> Listen
+                          </>
+                        )}
+                      </button>
+
+                      {isStudyGuide && (
+                        <button
+                          onClick={handlePracticeAdaptive}
+                          style={{
+                            background: 'transparent',
+                            border: `1px solid ${chatColor}`,
+                            color: chatColor,
+                            fontSize: '0.75rem',
+                            fontWeight: '600',
+                            padding: '0.25rem 0.65rem',
+                            borderRadius: '6px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.3rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <Sparkles size={12} /> Practice Priority Concepts
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
         <div ref={messagesEndRef} />
       </div>
 
-      {/* NON-BLOCKING EVENT-DRIVEN CONCEPT CHECK CARD (NEVER STEALS INPUT FOCUS) */}
+      {/* NON-BLOCKING EVENT-DRIVEN CONCEPT CHECK CARD */}
       {pendingCheckInCard && !isQuizOpen && (
         <div style={{
           flexShrink: 0,
