@@ -28,7 +28,6 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [currentView, setCurrentView] = useState('chat');
 
-  // Always default to 'dark' when logged out; load user-scoped preferences when logged in
   const [theme, setTheme] = useState(() => getSavedPref(initialUser, 'theme', DEFAULT_PREFS.theme));
   const [chatColor, setChatColor] = useState(() => getSavedPref(initialUser, 'chat_color', DEFAULT_PREFS.chatColor));
   const [workspaceColor, setWorkspaceColor] = useState(() => getSavedPref(initialUser, 'workspace_color', DEFAULT_PREFS.workspaceColor));
@@ -42,7 +41,7 @@ export default function App() {
 
   useEffect(() => {
     if (userEmail) {
-      // Load cached preferences for this specific user first (defaulting to dark)
+      setCurrentView('chat');
       setTheme(getSavedPref(userEmail, 'theme', DEFAULT_PREFS.theme));
       setChatColor(getSavedPref(userEmail, 'chat_color', DEFAULT_PREFS.chatColor));
       setWorkspaceColor(getSavedPref(userEmail, 'workspace_color', DEFAULT_PREFS.workspaceColor));
@@ -51,7 +50,7 @@ export default function App() {
       refreshInventory();
       loadCloudPreferences(userEmail);
     } else {
-      // Reset to default Dark Mode whenever logged out / on Auth screen
+      setCurrentView('chat');
       setTheme(DEFAULT_PREFS.theme);
       setChatColor(DEFAULT_PREFS.chatColor);
       setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
@@ -111,6 +110,7 @@ export default function App() {
 
   const handleLoginSuccess = (email) => {
     localStorage.setItem('veda_user', email);
+    setCurrentView('chat');
     setUserEmail(email);
   };
 
