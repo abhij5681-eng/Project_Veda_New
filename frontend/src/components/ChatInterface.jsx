@@ -1095,15 +1095,15 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         {messages.length === 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.25rem', marginTop: '2vh' }}>
             <img
-              src="/veda-icon.png"
-              alt="Project Veda"
+              src="/veda-banner.png"
+              alt="Project Veda — Learn, Adapt, Grow"
               style={{
-                width: '84px',
-                height: '84px',
-                borderRadius: '20px',
+                width: '100%',
+                maxWidth: '420px',
+                borderRadius: '16px',
                 objectFit: 'cover',
                 border: '1px solid rgba(139, 92, 246, 0.45)',
-                boxShadow: '0 12px 30px rgba(139, 92, 246, 0.3)'
+                boxShadow: '0 14px 34px rgba(139, 92, 246, 0.28)'
               }}
             />
             <div style={{ textAlign: 'center' }}>

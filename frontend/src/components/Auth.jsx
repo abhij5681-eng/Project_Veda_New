@@ -88,30 +88,30 @@ export default function Auth({ onLoginSuccess }) {
       <div style={{
         background: 'var(--bg-panel)',
         color: 'var(--text-main)',
-        padding: '2.5rem',
+        padding: '2.25rem',
         borderRadius: '16px',
         boxShadow: '0 20px 40px -12px rgba(0, 0, 0, 0.3)',
         width: '100%',
-        maxWidth: '420px',
+        maxWidth: '430px',
         border: '1px solid var(--border)'
       }}>
         
-        {/* Brand & Contextual Heading */}
+        {/* Brand Banner & Contextual Heading */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '1.75rem', textAlign: 'center' }}>
           <img
-            src="/veda-icon.png"
-            alt="Project Veda Logo"
+            src="/veda-banner.png"
+            alt="Project Veda Banner"
             style={{
-              width: '76px',
-              height: '76px',
-              borderRadius: '18px',
+              width: '100%',
+              maxHeight: '125px',
               objectFit: 'cover',
-              marginBottom: '1rem',
-              border: '1px solid rgba(139, 92, 246, 0.45)',
-              boxShadow: '0 10px 25px rgba(139, 92, 246, 0.28)'
+              borderRadius: '12px',
+              marginBottom: '1.1rem',
+              border: '1px solid rgba(139, 92, 246, 0.35)',
+              boxShadow: '0 10px 25px rgba(139, 92, 246, 0.22)'
             }}
           />
-          <h2 style={{ fontSize: '1.5rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
+          <h2 style={{ fontSize: '1.45rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
             {isLoginView
               ? 'Welcome to Project Veda'
               : signupStage === 'details'
