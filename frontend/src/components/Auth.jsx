@@ -98,19 +98,30 @@ export default function Auth({ onLoginSuccess }) {
         
         {/* Brand Banner & Contextual Heading */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '1.75rem', textAlign: 'center' }}>
-          <img
-            src="/veda-banner.png"
-            alt="Project Veda Banner"
-            style={{
-              width: '100%',
-              maxHeight: '125px',
-              objectFit: 'cover',
-              borderRadius: '12px',
-              marginBottom: '1.1rem',
-              border: '1px solid rgba(139, 92, 246, 0.35)',
-              boxShadow: '0 10px 25px rgba(139, 92, 246, 0.22)'
-            }}
-          />
+          <div style={{
+            width: '100%',
+            backgroundColor: '#060714',
+            borderRadius: '12px',
+            overflow: 'hidden',
+            marginBottom: '1.15rem',
+            border: '1px solid rgba(139, 92, 246, 0.38)',
+            boxShadow: '0 10px 25px rgba(139, 92, 246, 0.24)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center'
+          }}>
+            <img
+              src="/veda-banner.png"
+              alt="Veda — Learn, Adapt, Grow"
+              style={{
+                width: '100%',
+                height: 'auto',
+                maxHeight: '220px',
+                objectFit: 'contain',
+                display: 'block'
+              }}
+            />
+          </div>
           <h2 style={{ fontSize: '1.45rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
             {isLoginView
               ? 'Welcome to Project Veda'

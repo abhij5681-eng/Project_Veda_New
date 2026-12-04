@@ -1093,19 +1093,27 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       {/* CHAT STREAM */}
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: isMobile ? '1rem' : '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         {messages.length === 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.25rem', marginTop: '2vh' }}>
-            <img
-              src="/veda-banner.png"
-              alt="Project Veda — Learn, Adapt, Grow"
-              style={{
-                width: '100%',
-                maxWidth: '420px',
-                borderRadius: '16px',
-                objectFit: 'cover',
-                border: '1px solid rgba(139, 92, 246, 0.45)',
-                boxShadow: '0 14px 34px rgba(139, 92, 246, 0.28)'
-              }}
-            />
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.25rem', marginTop: '1vh' }}>
+            <div style={{
+              width: '100%',
+              maxWidth: '340px',
+              backgroundColor: '#060714',
+              borderRadius: '16px',
+              overflow: 'hidden',
+              border: '1px solid rgba(139, 92, 246, 0.45)',
+              boxShadow: '0 14px 34px rgba(139, 92, 246, 0.28)'
+            }}>
+              <img
+                src="/veda-banner.png"
+                alt="Veda — Learn, Adapt, Grow"
+                style={{
+                  width: '100%',
+                  height: 'auto',
+                  objectFit: 'contain',
+                  display: 'block'
+                }}
+              />
+            </div>
             <div style={{ textAlign: 'center' }}>
               <h2 style={{ color: 'var(--text-main)', fontSize: '1.75rem', fontWeight: '700', marginBottom: '0.35rem' }}>Project Veda</h2>
               <p style={{ color: chatColor, fontWeight: '600', letterSpacing: '1px', textTransform: 'uppercase', fontSize: '0.78rem' }}>
