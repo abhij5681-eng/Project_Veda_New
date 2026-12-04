@@ -181,12 +181,13 @@ export default function Auth({ onLoginSuccess }) {
                 style={{
                   position: 'absolute',
                   right: '0.75rem',
+                  width: 'auto',
                   background: 'transparent',
                   border: 'none',
                   color: 'var(--text-muted)',
                   cursor: 'pointer',
                   padding: '0.2rem',
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center'
                 }}
               >
@@ -223,12 +224,13 @@ export default function Auth({ onLoginSuccess }) {
                 style={{
                   position: 'absolute',
                   right: '0.75rem',
+                  width: 'auto',
                   background: 'transparent',
                   border: 'none',
                   color: 'var(--text-muted)',
                   cursor: 'pointer',
                   padding: '0.2rem',
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center'
                 }}
               >
@@ -257,6 +259,8 @@ export default function Auth({ onLoginSuccess }) {
               type="button"
               onClick={() => { setSignupStage('details'); setError(''); setMessage(''); }}
               style={{
+                width: 'auto',
+                alignSelf: 'center',
                 background: 'transparent',
                 border: 'none',
                 color: 'var(--text-muted)',
@@ -274,22 +278,28 @@ export default function Auth({ onLoginSuccess }) {
           </form>
         )}
 
-        {/* Standard Bottom Mode Switcher Link */}
+        {/* Centered Single-Line Bottom Mode Switcher */}
         <div style={{
           marginTop: '1.5rem',
           paddingTop: '1.25rem',
           borderTop: '1px solid var(--border)',
-          textAlign: 'center',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: '0.35rem',
           fontSize: '0.9rem',
           color: 'var(--text-muted)'
         }}>
           {isLoginView ? (
             <>
-              Don&apos;t have an account?{' '}
+              <span>Don&apos;t have an account?</span>
               <button
                 type="button"
                 onClick={() => switchAuthMode(false)}
                 style={{
+                  width: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
                   background: 'transparent',
                   border: 'none',
                   color: '#6366f1',
@@ -306,11 +316,14 @@ export default function Auth({ onLoginSuccess }) {
             </>
           ) : (
             <>
-              Already have an account?{' '}
+              <span>Already have an account?</span>
               <button
                 type="button"
                 onClick={() => switchAuthMode(true)}
                 style={{
+                  width: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
                   background: 'transparent',
                   border: 'none',
                   color: '#6366f1',
