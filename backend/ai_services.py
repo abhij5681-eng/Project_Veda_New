@@ -1,8 +1,9 @@
 import os
 import json
+from datetime import datetime, timezone
 from google import genai
 from google.genai import types
-from db_services import get_supabase, get_embedding
+from db_services import get_supabase, get_embedding, get_subject_text
 
 client = genai.Client(
     api_key=os.environ.get("GEMINI_API_KEY")
@@ -19,10 +20,10 @@ def generate_with_failover_stream(prompt):
             yield chunk.text
 
 
-def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
-    """Fetches and structures the student's concept_mastery state for adaptive tutoring."""
+def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
+    """Fetches concept_mastery rows; auto-backfills from veda_documents if notes exist but concepts are empty."""
+    supabase = get_supabase()
     try:
-        supabase = get_supabase()
         res = (
             supabase.table("concept_mastery")
             .select("concept_name, status, correct_count, total_attempts")
@@ -31,9 +32,50 @@ def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
             .execute()
         )
         rows = res.data or []
+        if rows:
+            return rows
+
+        # Auto-backfill if notes exist in veda_documents but concept_mastery has 0 rows
+        existing_text = get_subject_text(workspace_id, user_email)
+        if existing_text and existing_text.strip():
+            concepts = extract_concepts(existing_text)
+            if concepts:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                concept_rows = [
+                    {
+                        "user_email": user_email,
+                        "workspace_id": workspace_id,
+                        "concept_name": str(c).strip(),
+                        "status": "Untested",
+                        "correct_count": 0,
+                        "total_attempts": 0,
+                        "updated_at": now_iso
+                    }
+                    for c in concepts if str(c).strip()
+                ]
+                if concept_rows:
+                    supabase.table("concept_mastery").upsert(
+                        concept_rows,
+                        on_conflict="user_email,workspace_id,concept_name",
+                        ignore_duplicates=True
+                    ).execute()
+                    refreshed = (
+                        supabase.table("concept_mastery")
+                        .select("concept_name, status, correct_count, total_attempts")
+                        .eq("user_email", user_email)
+                        .eq("workspace_id", workspace_id)
+                        .execute()
+                    )
+                    return refreshed.data or []
     except Exception as e:
-        print(f"Mastery profile lookup error: {e}")
-        rows = []
+        print(f"Mastery profile lookup/backfill error: {e}")
+
+    return []
+
+
+def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
+    """Fetches and structures the student's concept_mastery state for adaptive tutoring."""
+    rows = _ensure_workspace_concepts(user_email, workspace_id)
 
     weak, moderate, strong, untested = [], [], [], []
     total_correct = 0
@@ -77,8 +119,8 @@ def _build_adaptive_pedagogy_block(profile: dict) -> str:
     if not profile["has_concepts"] or not profile["has_assessments"]:
         return """
     ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
-    - No prior quiz performance data exists yet for this workspace.
-    - Use BALANCED GUIDED MODE: give clear, well-structured explanations grounded strictly in the notes, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
+- No prior quiz performance data exists yet for this workspace.
+- Use BALANCED GUIDED MODE: give clear, well-structured explanations grounded strictly in the notes, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
     """
 
     weak_str = ", ".join(profile["weak"]) if profile["weak"] else "None"
@@ -87,16 +129,16 @@ def _build_adaptive_pedagogy_block(profile: dict) -> str:
 
     return f"""
     ADAPTIVE PEDAGOGY PROFILE (LIVE LEARNER STATE):
-    - Overall Workspace Accuracy: {profile['overall_accuracy']}%
-    - Weak Concepts (Needs Scaffolding): {weak_str}
-    - Moderate Concepts (Developing): {mod_str}
-    - Strong Concepts (Mastered): {strong_str}
+- Overall Workspace Accuracy: {profile['overall_accuracy']}%
+- Weak Concepts (Needs Scaffolding): {weak_str}
+- Moderate Concepts (Developing): {mod_str}
+- Strong Concepts (Mastered): {strong_str}
 
     ADAPTIVE TEACHING RULES:
-    1. If the student's question touches any WEAK concept, switch to SCAFFOLDING MODE for that concept: break it down step-by-step from first principles, use simple analogies grounded in the notes, avoid sudden jargon jumps, and end with a gentle 1-line check-for-understanding question.
-    2. If the student's question touches any STRONG concept, switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
-    3. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
-    4. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Textbook Context below.
+1. If the student's question touches any WEAK concept, switch to SCAFFOLDING MODE for that concept: break it down step-by-step from first principles, use simple analogies grounded in the notes, avoid sudden jargon jumps, and end with a gentle 1-line check-for-understanding question.
+2. If the student's question touches any STRONG concept, switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
+3. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
+4. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Textbook Context below.
     """
 
 
@@ -127,6 +169,27 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
         }
 
     profile = get_learner_mastery_profile(user_email, workspace_id)
+
+    # Guard: Notes exist, but concept extraction has not produced items yet
+    if not profile["has_concepts"]:
+        return {
+            "status": "ready",
+            "mode": "exploration",
+            "title": f"Notes Ready in {workspace_id}",
+            "message": f"I've indexed {len(sources)} file(s) in {workspace_id}. Ask any question below, generate an adaptive study guide, or take a quick baseline quiz.",
+            "actions": [
+                {
+                    "id": "diagnostic_quiz",
+                    "label": "Quick Baseline Check",
+                    "type": "quiz"
+                },
+                {
+                    "id": "study_guide",
+                    "label": "Generate Study Guide",
+                    "type": "study_guide"
+                }
+            ]
+        }
 
     # Case 1: Student has Weak concepts -> Proactive Remediation Nudge
     if profile["weak"]:
@@ -180,7 +243,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ]
         }
 
-    # Case 3: All concepts are Strong -> Mastery Challenge Nudge
+    # Case 3: All mapped concepts are genuinely Strong -> Mastery Challenge Nudge
     top_strong = profile["strong"][0] if profile["strong"] else workspace_id
     return {
         "status": "ready",
@@ -296,10 +359,10 @@ def extract_concepts(text_content: str) -> list:
         Extract the core learning concepts from the text below.
         
         Rules:
-        1. Return EXACTLY a JSON list of strings.
-        2. Each concept must be 2-4 words, written in snake_case.
-        3. Limit to the 10 most important overarching concepts.
-        4. Do not include markdown formatting or explanations, just the raw JSON array.
+1. Return EXACTLY a JSON list of strings.
+2. Each concept must be 2-4 words, written in snake_case.
+3. Limit to the 10 most important overarching concepts.
+4. Do not include markdown formatting or explanations, just the raw JSON array.
         
         Text:
         {text_content[:30000]}
