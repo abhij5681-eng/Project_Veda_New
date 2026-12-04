@@ -44,6 +44,7 @@ const AnswerSpoiler = ({ answerText, chatColor, renderInline }) => {
         type="button"
         onClick={() => setRevealed((prev) => !prev)}
         style={{
+          width: 'auto',
           background: revealed ? 'rgba(16, 185, 129, 0.12)' : 'rgba(128, 128, 128, 0.14)',
           border: `1px solid ${revealed ? '#10b981' : 'var(--border)'}`,
           color: revealed ? '#10b981' : chatColor,
@@ -328,12 +329,45 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     };
   }, [activeSubject, userEmail, messages.length, snoozeCheckIns, proactiveCache, language]);
 
+  // Normalize common LaTeX arrows/operators to clean Unicode symbols
+  const sanitizeMathSymbols = (str) => {
+    return str
+      .replace(/\$\\rightarrow\$/g, '→')
+      .replace(/\$\\leftarrow\$/g, '←')
+      .replace(/\$\\leftrightarrow\$/g, '↔')
+      .replace(/\$\\Rightarrow\$/g, '⇒')
+      .replace(/\$\\ge\$/g, '≥')
+      .replace(/\$\\le\$/g, '≤')
+      .replace(/\$\\neq\$/g, '≠')
+      .replace(/\$\\times\$/g, '×');
+  };
+
+  // Inline bold, italic, and `code` parser
   const renderInlineFormatting = (text) => {
     if (!text) return null;
-    const parts = text.split(/(\*\*[^*]+?\*\*|\*[^*]+?\*)/g);
+    const normalized = sanitizeMathSymbols(text);
+    const parts = normalized.split(/(\*\*[^*]+?\*\*|`[^`]+?`|\*[^*]+?\*)/g);
     return parts.map((part, idx) => {
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
         return <strong key={idx} style={{ fontWeight: '700', color: 'inherit' }}>{part.slice(2, -2)}</strong>;
+      }
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+        return (
+          <code
+            key={idx}
+            style={{
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+              fontSize: '0.86em',
+              padding: '0.12rem 0.4rem',
+              borderRadius: '5px',
+              background: 'rgba(128, 128, 128, 0.16)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-main)'
+            }}
+          >
+            {part.slice(1, -1)}
+          </code>
+        );
       }
       if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
         return <em key={idx} style={{ fontStyle: 'italic', opacity: 0.92 }}>{part.slice(1, -1)}</em>;
@@ -425,7 +459,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             );
           }
 
-          const answerMatch = trimmed.match(/^[-*•]?\s*\*?\*?Answer:\*?\*?\s*(.+)$/i);
+          // Interactive Active-Recall Answer Spoiler (matches "- Answer: ...", "*(Answer: ...)*", or "**Answer:** ...")
+          const answerMatch = trimmed.match(/^[-*•]?\s*\*?\(?\*?\*?Answer:\*?\*?\s*(.+?)\)?\*?$/i);
           if (answerMatch) {
             return (
               <AnswerSpoiler
@@ -1069,19 +1104,19 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.6rem', maxWidth: '580px', marginTop: '0.35rem' }}>
               <button
                 onClick={() => handleSend(`Summarize the key concepts from my ${activeSubject} notes.`)}
-                style={{ background: 'var(--bg-panel)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.55rem 0.95rem', borderRadius: '999px', fontSize: '0.82rem', cursor: 'pointer' }}
+                style={{ width: 'auto', background: 'var(--bg-panel)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.55rem 0.95rem', borderRadius: '999px', fontSize: '0.82rem', cursor: 'pointer' }}
               >
                 Summarize my notes
               </button>
               <button
                 onClick={() => handleTool('summary')}
-                style={{ background: 'var(--bg-panel)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.55rem 0.95rem', borderRadius: '999px', fontSize: '0.82rem', cursor: 'pointer' }}
+                style={{ width: 'auto', background: 'var(--bg-panel)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.55rem 0.95rem', borderRadius: '999px', fontSize: '0.82rem', cursor: 'pointer' }}
               >
                 Generate Adaptive Study Guide
               </button>
               <button
                 onClick={() => handleTool('quiz')}
-                style={{ background: 'var(--bg-panel)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.55rem 0.95rem', borderRadius: '999px', fontSize: '0.82rem', cursor: 'pointer' }}
+                style={{ width: 'auto', background: 'var(--bg-panel)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.55rem 0.95rem', borderRadius: '999px', fontSize: '0.82rem', cursor: 'pointer' }}
               >
                 Take a Quick Concept Check
               </button>
@@ -1092,7 +1127,13 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         {messages.map((m, i) => {
           const isStudyGuide = Boolean(
             m.role === 'assistant' &&
-            (m.isStudyGuide || (m.content && /^#\s+(Adaptive\s+)?Study Guide/i.test(m.content.trim())))
+            (
+              m.isStudyGuide ||
+              (m.content && (
+                /^#\s+/m.test(m.content.trim()) ||
+                m.content.includes('## Quick Active-Recall Check')
+              ))
+            )
           );
 
           return (
@@ -1147,11 +1188,12 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                         disabled={ttsLoadingIndex === i}
                         title={playingIndex === i ? 'Stop reading' : 'Read aloud'}
                         style={{
+                          width: 'auto',
                           background: 'transparent',
                           color: playingIndex === i ? chatColor : 'var(--text-muted)',
                           fontSize: '0.75rem',
                           padding: '0.15rem 0.25rem',
-                          display: 'flex',
+                          display: 'inline-flex',
                           alignItems: 'center',
                           gap: '0.3rem',
                           cursor: 'pointer'
@@ -1177,13 +1219,14 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                           <button
                             onClick={() => handleCopyGuide(i, m.content)}
                             style={{
+                              width: 'auto',
                               background: 'transparent',
                               border: '1px solid var(--border)',
                               color: copiedIndex === i ? '#10b981' : 'var(--text-muted)',
                               fontSize: '0.75rem',
                               padding: '0.25rem 0.6rem',
                               borderRadius: '6px',
-                              display: 'flex',
+                              display: 'inline-flex',
                               alignItems: 'center',
                               gap: '0.3rem',
                               cursor: 'pointer'
@@ -1195,6 +1238,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                           <button
                             onClick={handlePracticeAdaptive}
                             style={{
+                              width: 'auto',
                               background: 'transparent',
                               border: `1px solid ${chatColor}`,
                               color: chatColor,
@@ -1202,7 +1246,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                               fontWeight: '600',
                               padding: '0.25rem 0.65rem',
                               borderRadius: '6px',
-                              display: 'flex',
+                              display: 'inline-flex',
                               alignItems: 'center',
                               gap: '0.3rem',
                               cursor: 'pointer'
@@ -1246,7 +1290,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
             <button
               onClick={handleAcceptCheckInCard}
-              style={{ background: chatColor, color: '#fff', border: 'none', padding: '0.4rem 0.8rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '600', cursor: 'pointer' }}
+              style={{ width: 'auto', background: chatColor, color: '#fff', border: 'none', padding: '0.4rem 0.8rem', borderRadius: '6px', fontSize: '0.8rem', fontWeight: '600', cursor: 'pointer' }}
             >
               Take Check-In
             </button>
@@ -1255,7 +1299,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 setProactiveCache(pendingCheckInCard);
                 setPendingCheckInCard(null);
               }}
-              style={{ background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border)', padding: '0.4rem 0.65rem', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer' }}
+              style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border)', padding: '0.4rem 0.65rem', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer' }}
             >
               Later
             </button>

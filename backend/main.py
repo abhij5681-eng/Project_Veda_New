@@ -410,14 +410,14 @@ STUDENT MASTERY TELEMETRY:
 FORMATTING & PEDAGOGY RULES:
 1. Start the very first line with `# Adaptive Study Guide: {req.subject}` (translated into {req.language}).
 2. Write the entire guide, all headings, and all translated concept names in {req.language}.
-3. Use clean Markdown headings (`#`, `##`, `###`), bullet points (`-`), and numbered steps (`1.`). Do NOT use raw ASCII art, tables, or code fences.
+3. Use clean Markdown headings (`#`, `##`, `###`), bullet points (`-`), numbered steps (`1.`), and inline code ticks (`` ` ``). NEVER output raw LaTeX `$` commands like `$\rightarrow$`—use Unicode arrows (`→`, `←`, `↔`) instead.
 4. STRICT RAG GROUNDING: Every definition, step, example, and trap MUST come strictly from the Uploaded Notes below. Never invent outside facts or pad sections if the notes are brief.
 5. Organize dynamically based on telemetry (omit a tier if its concept list is "None"):
    - **If Weak Concepts exist:** Start with `## Priority Remediation (Weak Areas)` providing step-by-step intuitive breakdowns, concrete examples from the notes, and a **Common Exam/Viva Trap** for each weak concept.
    - **If Moderate or Untested Concepts exist:** Include `## Core Concept Roadmap` covering those concepts with clear definitions, key steps/comparisons, and practical takeaways from the notes.
    - **If Strong Concepts exist:** Include `## Rapid Revision Cheat Sheet (Mastered)` with concise bullet points and edge cases so the student skips redundant basics.
    - **If no concepts were extracted yet:** Organize into `## Main Themes`, `## Core Concepts`, and `## Critical Takeaways`.
-   - End with `## Quick Active-Recall Check` containing 2 short self-check questions grounded in the notes with brief answers right below them.
+   - End with `## Quick Active-Recall Check` containing 2 short self-check questions grounded in the notes. Format each answer on its own line starting strictly with `- Answer: ` (do not wrap it in parentheses).
 
 Uploaded Notes ({req.subject}):
 {subject_text[:30000]}"""
