@@ -1,25 +1,51 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { uploadFile, deleteFile, deleteWorkspace } from '../api';
-import { BookOpen, Plus, LogOut, UploadCloud, Library, Trash2, FileText, Image as ImageIcon, Presentation, Info, X, Settings } from 'lucide-react';
+import {
+  BookOpen,
+  Plus,
+  LogOut,
+  UploadCloud,
+  Library,
+  Trash2,
+  FileText,
+  Image as ImageIcon,
+  Presentation,
+  X,
+  Settings,
+  FolderOpen
+} from 'lucide-react';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
 
-export default function Sidebar({ userEmail, inventory, activeSubject, setActiveSubject, refreshInventory, onLogout, isMobile, onClose, onOpenSettings, workspaceColor }) {
+export default function Sidebar({
+  userEmail,
+  inventory,
+  activeSubject,
+  setActiveSubject,
+  refreshInventory,
+  onLogout,
+  isMobile,
+  onClose,
+  onOpenSettings,
+  workspaceColor
+}) {
   const [newSubject, setNewSubject] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
   const [hiddenFiles, setHiddenFiles] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
-  
+  const [hoveredSubject, setHoveredSubject] = useState(null);
+  const fileInputRef = useRef(null);
+
   const subjects = Object.keys(inventory || {});
-  const activeFiles = activeSubject && inventory && inventory[activeSubject] 
-    ? inventory[activeSubject].filter(file => !hiddenFiles.includes(file)) 
+  const activeFiles = activeSubject && inventory && inventory[activeSubject]
+    ? inventory[activeSubject].filter((file) => !hiddenFiles.includes(file))
     : [];
 
   const handleCreateWorkspace = () => {
-    if (newSubject.trim()) { 
-      setActiveSubject(newSubject.trim()); 
-      setNewSubject(''); 
+    if (newSubject.trim()) {
+      setActiveSubject(newSubject.trim());
+      setNewSubject('');
     }
   };
 
@@ -37,8 +63,7 @@ export default function Sidebar({ userEmail, inventory, activeSubject, setActive
   const processFiles = async (filesArray) => {
     if (filesArray.length === 0 || !activeSubject) return;
 
-    // Validate extensions client-side first
-    const invalidFile = filesArray.find(file => {
+    const invalidFile = filesArray.find((file) => {
       const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
       return !ALLOWED_EXTENSIONS.includes(ext);
     });
@@ -49,26 +74,26 @@ export default function Sidebar({ userEmail, inventory, activeSubject, setActive
       return;
     }
 
-    const hasImages = filesArray.some(f => /\.(png|jpe?g|webp)$/i.test(f.name));
+    const hasImages = filesArray.some((f) => /\.(png|jpe?g|webp)$/i.test(f.name));
     setUploading(true);
     setUploadStatus(
-      hasImages 
-        ? `👁️ Analyzing visual notes & memorizing ${filesArray.length} file(s)...` 
-        : `🔮 Memorizing ${filesArray.length} file(s)...`
+      hasImages
+        ? `👁️ Analyzing visual notes & indexing ${filesArray.length} file(s)...`
+        : `🔮 Indexing ${filesArray.length} study file(s)...`
     );
-    
+
     try {
       for (const file of filesArray) {
         await uploadFile(userEmail, activeSubject, file);
-        setHiddenFiles(prev => prev.filter(f => f !== file.name));
+        setHiddenFiles((prev) => prev.filter((f) => f !== file.name));
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
       await refreshInventory();
-      setUploadStatus('✨ All study materials mastered!');
-    } catch (err) { 
+      setUploadStatus('✨ Study materials indexed!');
+    } catch (err) {
       setUploadStatus(`❌ ${err.message || 'Failed to upload some files.'}`);
-    } finally { 
-      setUploading(false); 
+    } finally {
+      setUploading(false);
       setTimeout(() => setUploadStatus(''), 3500);
     }
   };
@@ -97,176 +122,359 @@ export default function Sidebar({ userEmail, inventory, activeSubject, setActive
 
   const handleDeleteFile = async (filename) => {
     if (window.confirm(`Are you sure you want to remove "${filename}" from Veda's memory?`)) {
-      setHiddenFiles(prev => [...prev, filename]);
+      setHiddenFiles((prev) => [...prev, filename]);
       try {
         await deleteFile(userEmail, activeSubject, filename);
-        await new Promise((resolve) => setTimeout(resolve, 500)); 
+        await new Promise((resolve) => setTimeout(resolve, 500));
         await refreshInventory();
       } catch (err) {
-        alert("Failed to delete the file.");
-        setHiddenFiles(prev => prev.filter(f => f !== filename));
+        alert('Failed to delete the file.');
+        setHiddenFiles((prev) => prev.filter((f) => f !== filename));
       }
     }
   };
 
   const handleDeleteWorkspace = async (subjectToDelete, e) => {
-    e.stopPropagation(); 
+    e.stopPropagation();
     if (window.confirm(`Are you sure you want to delete the entire "${subjectToDelete}" workspace?`)) {
       try {
         await deleteWorkspace(userEmail, subjectToDelete);
-        if (activeSubject === subjectToDelete) setActiveSubject(null); 
+        if (activeSubject === subjectToDelete) setActiveSubject(null);
         await new Promise((resolve) => setTimeout(resolve, 300));
         await refreshInventory();
       } catch (err) {
-        alert("Failed to delete the workspace.");
+        alert('Failed to delete the workspace.');
       }
     }
   };
 
   return (
-    <div style={{ width: '280px', backgroundColor: 'var(--bg-panel)', borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      
-      <div style={{ padding: '1.5rem', borderBottom: '1px solid var(--border)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0, fontWeight: '600' }}>
-            <Library size={20} color="var(--text-main)"/> Project Veda
-          </h3>
+    <div style={{
+      width: '280px',
+      backgroundColor: 'var(--bg-panel)',
+      borderRight: '1px solid var(--border)',
+      display: 'flex',
+      flexDirection: 'column',
+      height: '100dvh'
+    }}>
+      {/* Brand & Account Header */}
+      <div style={{ padding: '1.25rem 1.25rem 1rem', borderBottom: '1px solid var(--border)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.25rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+            <div style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '8px',
+              background: `${workspaceColor}20`,
+              border: `1px solid ${workspaceColor}55`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}>
+              <Library size={17} color={workspaceColor} />
+            </div>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '700', color: 'var(--text-main)' }}>
+                Project Veda
+              </h3>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'block' }}>
+                Proactive RAG AI Tutor
+              </span>
+            </div>
+          </div>
           {isMobile && (
-            <button onClick={onClose} style={{ background: 'transparent', padding: '0.25rem', color: 'var(--text-muted)' }}>
+            <button onClick={onClose} style={{ background: 'transparent', padding: '0.25rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
               <X size={20} />
             </button>
           )}
         </div>
-        
-        <div style={{ background: 'var(--bg-dark)', padding: '0.75rem', borderRadius: '8px', marginBottom: '1rem', border: '1px solid var(--border)' }}>
-          <p style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.75rem', fontWeight: '600', color: 'var(--text-main)', margin: '0 0 0.4rem 0' }}>
-            <Info size={14} /> Who is Veda?
-          </p>
-          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: '1.4', margin: 0 }}>
-            Your personal, context-aware AI tutor. Veda learns strictly from your uploaded documents, slides, and diagrams.
+
+        {/* User Pill */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.45rem',
+          background: 'var(--bg-dark)',
+          padding: '0.45rem 0.65rem',
+          borderRadius: '7px',
+          margin: '0.85rem 0',
+          border: '1px solid var(--border)'
+        }}>
+          <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#10b981', flexShrink: 0 }} />
+          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={userEmail}>
+            {userEmail}
           </p>
         </div>
 
-        <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 1rem 0', wordBreak: 'break-all' }}>{userEmail}</p>
-        
         <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button onClick={onOpenSettings} style={{ flex: 1, padding: '0.5rem', backgroundColor: 'var(--bg-dark)', border: '1px solid var(--border)', color: 'var(--text-main)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
+          <button
+            onClick={onOpenSettings}
+            style={{
+              flex: 1,
+              padding: '0.48rem',
+              backgroundColor: 'var(--bg-dark)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-main)',
+              fontSize: '0.82rem',
+              borderRadius: '7px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.4rem',
+              cursor: 'pointer'
+            }}
+          >
             <Settings size={14} /> Settings
           </button>
-          <button onClick={onLogout} style={{ flex: 1, padding: '0.5rem', backgroundColor: 'rgba(239, 68, 68, 0.1)', color: 'var(--danger)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', border: '1px solid transparent' }}>
+          <button
+            onClick={onLogout}
+            style={{
+              flex: 1,
+              padding: '0.48rem',
+              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              color: 'var(--danger)',
+              fontSize: '0.82rem',
+              borderRadius: '7px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.4rem',
+              border: '1px solid rgba(239, 68, 68, 0.25)',
+              cursor: 'pointer'
+            }}
+          >
             <LogOut size={14} /> Log Out
           </button>
         </div>
       </div>
 
-      <div style={{ padding: '1.5rem 1rem', flex: 1, overflowY: 'auto' }}>
-        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-          <input 
-            type="text" 
-            placeholder="New Workspace..." 
-            value={newSubject} 
-            onChange={(e) => setNewSubject(e.target.value)} 
-            onKeyDown={(e) => e.key === 'Enter' && handleCreateWorkspace()} 
-            style={{ flex: 1, padding: '0.5rem', fontSize: '0.85rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--border)' }} 
+      {/* Workspaces List */}
+      <div style={{ padding: '1.15rem 1rem', flex: 1, overflowY: 'auto' }}>
+        <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1.25rem' }}>
+          <input
+            type="text"
+            placeholder="New Workspace..."
+            value={newSubject}
+            onChange={(e) => setNewSubject(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleCreateWorkspace()}
+            style={{
+              flex: 1,
+              padding: '0.5rem 0.65rem',
+              fontSize: '0.84rem',
+              background: 'var(--bg-dark)',
+              color: 'var(--text-main)',
+              border: '1px solid var(--border)',
+              borderRadius: '7px',
+              outline: 'none'
+            }}
           />
-          <button onClick={handleCreateWorkspace} className="btn-primary" style={{ padding: '0.5rem', backgroundColor: workspaceColor, borderColor: workspaceColor }}>
-            <Plus size={18}/>
+          <button
+            onClick={handleCreateWorkspace}
+            className="btn-primary"
+            title="Create Workspace"
+            style={{
+              padding: '0.5rem 0.65rem',
+              backgroundColor: workspaceColor,
+              borderColor: workspaceColor,
+              borderRadius: '7px',
+              cursor: 'pointer'
+            }}
+          >
+            <Plus size={18} />
           </button>
         </div>
 
-        <h4 style={{ color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '1rem', paddingLeft: '0.5rem' }}>Your Workspaces</h4>
-        
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem', padding: '0 0.4rem' }}>
+          <h4 style={{ color: 'var(--text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '1px', margin: 0 }}>
+            Your Workspaces
+          </h4>
+          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{subjects.length}</span>
+        </div>
+
         {subjects.length === 0 ? (
-          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', paddingLeft: '0.5rem' }}>No workspaces yet.</p>
+          <div style={{
+            padding: '1rem 0.75rem',
+            borderRadius: '8px',
+            border: '1px dashed var(--border)',
+            textAlign: 'center',
+            color: 'var(--text-muted)',
+            fontSize: '0.8rem'
+          }}>
+            Create a subject above to start uploading notes.
+          </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-            {subjects.map((sub) => (
-              <div 
-                key={sub} 
-                onClick={() => setActiveSubject(sub)}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '0.6rem 0.75rem',
-                  backgroundColor: activeSubject === sub ? workspaceColor : 'transparent',
-                  color: activeSubject === sub ? 'white' : 'var(--text-main)',
-                  borderRadius: '8px',
-                  cursor: 'pointer'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', overflow: 'hidden' }}>
-                  <BookOpen size={16} /> 
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }}>{sub}</span>
-                </div>
-                <button 
-                  onClick={(e) => handleDeleteWorkspace(sub, e)} 
-                  title={`Delete ${sub}`}
-                  style={{ padding: '0.25rem', background: 'transparent', color: activeSubject === sub ? 'white' : 'var(--danger)', height: 'auto', opacity: 0.8 }}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+            {subjects.map((sub) => {
+              const isActive = activeSubject === sub;
+              const isHovered = hoveredSubject === sub;
+              const fileCount = (inventory[sub] || []).length;
+
+              return (
+                <div
+                  key={sub}
+                  onClick={() => setActiveSubject(sub)}
+                  onMouseEnter={() => setHoveredSubject(sub)}
+                  onMouseLeave={() => setHoveredSubject(null)}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '0.6rem 0.75rem',
+                    backgroundColor: isActive ? workspaceColor : isHovered ? 'var(--bg-dark)' : 'transparent',
+                    color: isActive ? '#ffffff' : 'var(--text-main)',
+                    borderRadius: '8px',
+                    cursor: 'pointer',
+                    transition: 'background-color 0.15s ease'
+                  }}
                 >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', overflow: 'hidden', flex: 1 }}>
+                    <BookOpen size={15} style={{ flexShrink: 0 }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.88rem', fontWeight: isActive ? '600' : '400' }}>
+                      {sub}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    {fileCount > 0 && (
+                      <span style={{
+                        fontSize: '0.68rem',
+                        fontWeight: '600',
+                        padding: '0.1rem 0.42rem',
+                        borderRadius: '999px',
+                        background: isActive ? 'rgba(255,255,255,0.22)' : 'var(--bg-dark)',
+                        color: isActive ? '#ffffff' : 'var(--text-muted)'
+                      }}>
+                        {fileCount}
+                      </span>
+                    )}
+                    <button
+                      onClick={(e) => handleDeleteWorkspace(sub, e)}
+                      title={`Delete ${sub}`}
+                      style={{
+                        padding: '0.2rem',
+                        background: 'transparent',
+                        color: isActive ? '#ffffff' : 'var(--danger)',
+                        height: 'auto',
+                        opacity: isActive || isHovered ? 0.85 : 0.45,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
+      {/* Knowledge Base & Custom Dropzone */}
       {activeSubject && (
-        <div style={{ padding: '1.5rem', borderTop: '1px solid var(--border)', background: 'var(--bg-dark)' }}>
-          
-          <p style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '0.75rem', color: 'var(--text-muted)' }}>
-            Knowledge Base
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1.25rem', maxHeight: '150px', overflowY: 'auto' }}>
-            {activeFiles.length === 0 && <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No files uploaded yet.</span>}
-            {activeFiles.map(file => (
-              <div key={file} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-panel)', padding: '0.5rem 0.75rem', borderRadius: '6px', fontSize: '0.8rem', border: '1px solid var(--border)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', overflow: 'hidden' }}>
+        <div style={{ padding: '1.15rem', borderTop: '1px solid var(--border)', background: 'var(--bg-dark)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
+            <p style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '1px', margin: 0, color: 'var(--text-muted)' }}>
+              Knowledge Base
+            </p>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+              {activeFiles.length} file{activeFiles.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginBottom: '0.9rem', maxHeight: '130px', overflowY: 'auto' }}>
+            {activeFiles.length === 0 && (
+              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>No study files uploaded yet.</span>
+            )}
+            {activeFiles.map((file) => (
+              <div
+                key={file}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  background: 'var(--bg-panel)',
+                  padding: '0.45rem 0.65rem',
+                  borderRadius: '6px',
+                  fontSize: '0.78rem',
+                  border: '1px solid var(--border)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', overflow: 'hidden' }}>
                   {getFileIcon(file)}
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }} title={file}>{file}</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '155px' }} title={file}>
+                    {file}
+                  </span>
                 </div>
-                <button onClick={() => handleDeleteFile(file)} style={{ padding: '0.25rem', background: 'transparent', color: 'var(--danger)', height: 'auto' }}>
-                  <Trash2 size={16} />
+                <button
+                  onClick={() => handleDeleteFile(file)}
+                  title={`Remove ${file}`}
+                  style={{ padding: '0.2rem', background: 'transparent', color: 'var(--danger)', height: 'auto', cursor: 'pointer' }}
+                >
+                  <Trash2 size={14} />
                 </button>
               </div>
             ))}
           </div>
 
-          <div 
+          {/* Hidden Native File Input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.pptx,.docx,.txt,.md,.png,.jpg,.jpeg,.webp"
+            multiple
+            onChange={handleFileUpload}
+            disabled={uploading}
+            style={{ display: 'none' }}
+          />
+
+          {/* Custom Styled Interactive Dropzone */}
+          <div
+            onClick={() => !uploading && fileInputRef.current?.click()}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            style={{ 
-              border: `2px dashed ${isDragging ? workspaceColor : 'var(--border)'}`, 
-              backgroundColor: isDragging ? `${workspaceColor}15` : 'var(--bg-panel)', 
-              borderRadius: '8px', 
-              padding: '1rem', 
+            style={{
+              border: `1.5px dashed ${isDragging ? workspaceColor : 'var(--border)'}`,
+              backgroundColor: isDragging ? `${workspaceColor}18` : 'var(--bg-panel)',
+              borderRadius: '10px',
+              padding: '0.95rem 0.75rem',
               textAlign: 'center',
               transition: 'all 0.2s ease',
-              cursor: 'pointer'
+              cursor: uploading ? 'wait' : 'pointer',
+              opacity: uploading ? 0.75 : 1
             }}
           >
-            <UploadCloud size={22} color={isDragging ? workspaceColor : 'var(--text-muted)'} style={{ marginBottom: '0.4rem' }} />
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-main)', marginBottom: '0.2rem', fontWeight: '500' }}>
-              {isDragging ? "Drop study files here!" : "Drag & drop notes or slides"}
+            <UploadCloud size={22} color={workspaceColor} style={{ marginBottom: '0.35rem' }} />
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-main)', margin: '0 0 0.2rem 0', fontWeight: '600' }}>
+              {isDragging ? 'Drop study files here!' : 'Upload Notes or Slides'}
             </p>
-            <p style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginBottom: '0.65rem' }}>
+            <p style={{ fontSize: '0.67rem', color: 'var(--text-muted)', margin: '0 0 0.6rem 0' }}>
               PDF, PPTX, DOCX, TXT, MD, PNG, JPG
             </p>
-            
-            <input 
-              type="file" 
-              accept=".pdf,.pptx,.docx,.txt,.md,.png,.jpg,.jpeg,.webp" 
-              multiple 
-              onChange={handleFileUpload} 
-              disabled={uploading} 
-              style={{ width: '100%', fontSize: '0.7rem' }} 
-            />
+            <span style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              padding: '0.32rem 0.75rem',
+              borderRadius: '6px',
+              fontSize: '0.75rem',
+              fontWeight: '600',
+              background: `${workspaceColor}20`,
+              color: workspaceColor,
+              border: `1px solid ${workspaceColor}55`
+            }}>
+              <FolderOpen size={13} /> {uploading ? 'Processing...' : 'Browse Files'}
+            </span>
           </div>
-          
+
           {uploadStatus && (
-            <p style={{ fontSize: '0.8rem', color: uploadStatus.includes('❌') ? 'var(--danger)' : 'var(--success)', marginTop: '0.75rem', textAlign: 'center' }}>
+            <p style={{
+              fontSize: '0.78rem',
+              color: uploadStatus.includes('❌') ? 'var(--danger)' : 'var(--success)',
+              marginTop: '0.65rem',
+              marginBottom: 0,
+              textAlign: 'center',
+              fontWeight: '500'
+            }}>
               {uploadStatus}
             </p>
           )}

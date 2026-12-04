@@ -109,3 +109,6 @@ BEGIN
     LIMIT match_count;
 END;
 $$;
+
+ALTER TABLE concept_mastery
+ADD CONSTRAINT unique_user_workspace_concept UNIQUE (user_email, workspace_id, concept_name);
