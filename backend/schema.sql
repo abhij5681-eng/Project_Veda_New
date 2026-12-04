@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 5. Vectorized Study Document Chunks Table (384-d / 768-d pgvector)
+-- 5. Vectorized Study Document Chunks Table (pgvector)
 CREATE TABLE IF NOT EXISTS veda_documents (
     id BIGSERIAL PRIMARY KEY,
     user_email TEXT NOT NULL,
@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS concept_mastery (
     correct_count INTEGER DEFAULT 0,
     total_attempts INTEGER DEFAULT 0,
     last_tested_at TIMESTAMPTZ,
-    UNIQUE (user_email, workspace_id, concept_name)
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT unique_user_workspace_concept UNIQUE (user_email, workspace_id, concept_name)
 );
 
 -- 9. Cosine Similarity Semantic Search RPC (Metadata-Isolated)
@@ -109,6 +110,3 @@ BEGIN
     LIMIT match_count;
 END;
 $$;
-
-ALTER TABLE concept_mastery
-ADD CONSTRAINT unique_user_workspace_concept UNIQUE (user_email, workspace_id, concept_name);
