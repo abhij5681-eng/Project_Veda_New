@@ -123,16 +123,29 @@ TTS_VOICE_MAP = {
 def _clean_text_for_tts(raw_text: str) -> str:
     # 1. Remove source citations like *(Sources: file.pdf)*
     text = re.sub(r'\*\(Sources?:.*?\)\*', '', raw_text, flags=re.IGNORECASE)
-    # 2. Remove horizontal divider lines (--- or ***)
+    # 2. Convert LaTeX math symbols & Unicode arrows into natural spoken words
+    symbol_replacements = [
+        (r'\$\\rightarrow\$|\\rightarrow|→', ' to '),
+        (r'\$\\leftarrow\$|\\leftarrow|←', ' from '),
+        (r'\$\\leftrightarrow\$|\\leftrightarrow|↔', ' and '),
+        (r'\$\\Rightarrow\$|\\Rightarrow|⇒', ' implies '),
+        (r'\$\\ge\$|\\ge|≥', ' is greater than or equal to '),
+        (r'\$\\le\$|\\le|≤', ' is less than or equal to '),
+        (r'\$\\neq\$|\\neq|≠', ' is not equal to '),
+        (r'\$\\times\$|\\times|×', ' times '),
+    ]
+    for pattern, spoken in symbol_replacements:
+        text = re.sub(pattern, spoken, text)
+    # 3. Remove horizontal divider lines (--- or ***)
     text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
-    # 3. Strip Markdown formatting symbols (*, #, _, `)
-    text = re.sub(r'[*#_`~]+', '', text)
-    # 4. Turn bullet prefixes into clean sentences
+    # 4. Strip Markdown formatting symbols (*, #, _, `, ~) and leftover $
+    text = re.sub(r'[*#_`~$]+', '', text)
+    # 5. Turn bullet prefixes into clean sentences
     text = re.sub(r'^\s*[-•◦]\s+', '', text, flags=re.MULTILINE)
-    # 5. Ensure each line ends with punctuation for natural neural TTS pauses
+    # 6. Collapse extra spaces and ensure natural sentence pauses
     lines = []
     for line in text.splitlines():
-        line = line.strip()
+        line = re.sub(r'\s+', ' ', line).strip()
         if not line:
             continue
         if line[-1] not in ".!?।؟。":
