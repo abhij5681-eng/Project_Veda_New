@@ -5,7 +5,6 @@ import {
   Plus,
   LogOut,
   UploadCloud,
-  Library,
   Trash2,
   FileText,
   Image as ImageIcon,
@@ -160,19 +159,19 @@ export default function Sidebar({
       {/* Brand & Account Header */}
       <div style={{ padding: '1.25rem 1.25rem 1rem', borderBottom: '1px solid var(--border)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.25rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-            <div style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '8px',
-              background: `${workspaceColor}20`,
-              border: `1px solid ${workspaceColor}55`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}>
-              <Library size={17} color={workspaceColor} />
-            </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <img
+              src="/veda-icon.png"
+              alt="Veda"
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: '9px',
+                objectFit: 'cover',
+                border: '1px solid rgba(139, 92, 246, 0.4)',
+                flexShrink: 0
+              }}
+            />
             <div>
               <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '700', color: 'var(--text-main)' }}>
                 Project Veda
@@ -183,7 +182,7 @@ export default function Sidebar({
             </div>
           </div>
           {isMobile && (
-            <button onClick={onClose} style={{ background: 'transparent', padding: '0.25rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+            <button onClick={onClose} style={{ width: 'auto', background: 'transparent', padding: '0.25rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
               <X size={20} />
             </button>
           )}
@@ -273,6 +272,7 @@ export default function Sidebar({
             className="btn-primary"
             title="Create Workspace"
             style={{
+              width: 'auto',
               padding: '0.5rem 0.65rem',
               backgroundColor: workspaceColor,
               borderColor: workspaceColor,
@@ -350,6 +350,7 @@ export default function Sidebar({
                       onClick={(e) => handleDeleteWorkspace(sub, e)}
                       title={`Delete ${sub}`}
                       style={{
+                        width: 'auto',
                         padding: '0.2rem',
                         background: 'transparent',
                         color: isActive ? '#ffffff' : 'var(--danger)',
@@ -407,7 +408,7 @@ export default function Sidebar({
                 <button
                   onClick={() => handleDeleteFile(file)}
                   title={`Remove ${file}`}
-                  style={{ padding: '0.2rem', background: 'transparent', color: 'var(--danger)', height: 'auto', cursor: 'pointer' }}
+                  style={{ width: 'auto', padding: '0.2rem', background: 'transparent', color: 'var(--danger)', height: 'auto', cursor: 'pointer' }}
                 >
                   <Trash2 size={14} />
                 </button>

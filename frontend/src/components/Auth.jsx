@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { loginUser, requestOtp, verifyOtp } from '../api';
-import { GraduationCap, Key, Eye, EyeOff, ArrowLeft } from 'lucide-react';
+import { Key, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 
 export default function Auth({ onLoginSuccess }) {
   const [isLoginView, setIsLoginView] = useState(true);
@@ -98,17 +98,19 @@ export default function Auth({ onLoginSuccess }) {
         
         {/* Brand & Contextual Heading */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '1.75rem', textAlign: 'center' }}>
-          <div style={{
-            background: 'rgba(99, 102, 241, 0.14)',
-            padding: '1rem',
-            borderRadius: '50%',
-            marginBottom: '1rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}>
-            <GraduationCap size={40} color="#6366f1" />
-          </div>
+          <img
+            src="/veda-icon.png"
+            alt="Project Veda Logo"
+            style={{
+              width: '76px',
+              height: '76px',
+              borderRadius: '18px',
+              objectFit: 'cover',
+              marginBottom: '1rem',
+              border: '1px solid rgba(139, 92, 246, 0.45)',
+              boxShadow: '0 10px 25px rgba(139, 92, 246, 0.28)'
+            }}
+          />
           <h2 style={{ fontSize: '1.5rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
             {isLoginView
               ? 'Welcome to Project Veda'
@@ -302,7 +304,7 @@ export default function Auth({ onLoginSuccess }) {
                   alignItems: 'center',
                   background: 'transparent',
                   border: 'none',
-                  color: '#6366f1',
+                  color: '#8b5cf6',
                   fontWeight: '600',
                   cursor: 'pointer',
                   padding: 0,
@@ -326,7 +328,7 @@ export default function Auth({ onLoginSuccess }) {
                   alignItems: 'center',
                   background: 'transparent',
                   border: 'none',
-                  color: '#6366f1',
+                  color: '#8b5cf6',
                   fontWeight: '600',
                   cursor: 'pointer',
                   padding: 0,

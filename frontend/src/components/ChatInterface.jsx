@@ -750,7 +750,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       <div style={{ '--primary': chatColor, flex: 1, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg-dark)' }}>
         {isMobile && (
           <div style={{ flexShrink: 0, padding: '1rem', borderBottom: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
-            <button onClick={onOpenSidebar} style={{ background: 'transparent', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+            <button onClick={onOpenSidebar} style={{ width: 'auto', background: 'transparent', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
               <Menu size={24} /> <span style={{ fontWeight: '600' }}>Menu</span>
             </button>
           </div>
@@ -778,7 +778,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                   Workspace: {activeSubject}
                 </span>
               </div>
-              <button onClick={() => setIsDashboardOpen(false)} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.9rem', padding: '0.4rem 0.6rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
+              <button onClick={() => setIsDashboardOpen(false)} style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.9rem', padding: '0.4rem 0.6rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
                 Close <X size={16} />
               </button>
             </div>
@@ -855,7 +855,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
 
                 {dashboardData.concepts.length > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.25rem' }}>
-                    <button onClick={handlePracticeAdaptive} className="btn-primary" style={{ backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.7rem 1.25rem', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: '600' }}>
+                    <button onClick={handlePracticeAdaptive} className="btn-primary" style={{ width: 'auto', backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.7rem 1.25rem', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: '600' }}>
                       <Sparkles size={16} /> Practice Priority Concepts
                     </button>
                   </div>
@@ -883,7 +883,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                   Tailored to your concept mastery in {activeSubject}
                 </span>
               </div>
-              <button onClick={handleDeferQuiz} style={{ background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
+              <button onClick={handleDeferQuiz} style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
                 {selectedOption ? 'Close' : 'Later'} <X size={16} />
               </button>
             </div>
@@ -972,12 +972,12 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                           closeQuiz();
                           handleSend(`I missed this question: "${qText}". Can you explain the underlying concept step-by-step from my notes?`);
                         }}
-                        style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.75rem 1rem', borderRadius: '8px', cursor: 'pointer' }}
+                        style={{ width: 'auto', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.75rem 1rem', borderRadius: '8px', cursor: 'pointer' }}
                       >
                         Explain This Concept
                       </button>
                     )}
-                    <button onClick={fetchNewQuizQuestion} className="btn-primary" style={{ backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.75rem 1.5rem', borderRadius: '8px', cursor: 'pointer' }}>
+                    <button onClick={fetchNewQuizQuestion} className="btn-primary" style={{ width: 'auto', backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.75rem 1.5rem', borderRadius: '8px', cursor: 'pointer' }}>
                       Next Question
                     </button>
                   </div>
@@ -994,7 +994,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1rem 2rem', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-panel)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
           {isMobile && (
-            <button onClick={onOpenSidebar} style={{ background: 'transparent', color: 'var(--text-main)', padding: '0.25rem', cursor: 'pointer' }}>
+            <button onClick={onOpenSidebar} style={{ width: 'auto', background: 'transparent', color: 'var(--text-main)', padding: '0.25rem', cursor: 'pointer' }}>
               <Menu size={24} />
             </button>
           )}
@@ -1005,6 +1005,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             onClick={() => setSnoozeCheckIns((prev) => !prev)}
             title={snoozeCheckIns ? 'Proactive check-ins paused (click to resume)' : 'Pause proactive check-ins for this session'}
             style={{
+              width: 'auto',
               background: snoozeCheckIns ? 'rgba(245, 158, 11, 0.14)' : 'transparent',
               border: `1px solid ${snoozeCheckIns ? '#f59e0b' : 'var(--border)'}`,
               color: snoozeCheckIns ? '#f59e0b' : 'var(--text-muted)',
@@ -1018,13 +1019,13 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           >
             <BellOff size={15} />
           </button>
-          <button onClick={() => handleTool('quiz')} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
+          <button onClick={() => handleTool('quiz')} style={{ width: 'auto', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
             <FileQuestion size={16} /> {!isMobile && 'Quiz Me'}
           </button>
-          <button onClick={() => handleTool('summary')} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
+          <button onClick={() => handleTool('summary')} style={{ width: 'auto', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
             <ScrollText size={16} /> {!isMobile && 'Study Guide'}
           </button>
-          <button onClick={openDashboard} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
+          <button onClick={openDashboard} style={{ width: 'auto', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.5rem', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}>
             <BarChart3 size={16} /> {!isMobile && 'Dashboard'}
           </button>
         </div>
@@ -1064,6 +1065,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 onClick={() => handleNudgeAction(act)}
                 disabled={loading}
                 style={{
+                  width: 'auto',
                   padding: '0.45rem 0.8rem',
                   borderRadius: '7px',
                   fontSize: '0.8rem',
@@ -1080,7 +1082,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             <button
               onClick={() => setNudgeDismissed(true)}
               title="Dismiss suggestion"
-              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem' }}
+              style={{ width: 'auto', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem' }}
             >
               <X size={16} />
             </button>
@@ -1092,9 +1094,18 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: isMobile ? '1rem' : '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
         {messages.length === 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.25rem', marginTop: '2vh' }}>
-            <div style={{ background: `${chatColor}18`, padding: '1.35rem', borderRadius: '50%', border: `1px solid ${chatColor}44` }}>
-              <Sparkles size={44} color={chatColor} />
-            </div>
+            <img
+              src="/veda-icon.png"
+              alt="Project Veda"
+              style={{
+                width: '84px',
+                height: '84px',
+                borderRadius: '20px',
+                objectFit: 'cover',
+                border: '1px solid rgba(139, 92, 246, 0.45)',
+                boxShadow: '0 12px 30px rgba(139, 92, 246, 0.3)'
+              }}
+            />
             <div style={{ textAlign: 'center' }}>
               <h2 style={{ color: 'var(--text-main)', fontSize: '1.75rem', fontWeight: '700', marginBottom: '0.35rem' }}>Project Veda</h2>
               <p style={{ color: chatColor, fontWeight: '600', letterSpacing: '1px', textTransform: 'uppercase', fontSize: '0.78rem' }}>
@@ -1147,8 +1158,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                       style={{ width: '100%', background: 'var(--bg-dark)', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.75rem', borderRadius: '8px', minHeight: '80px', resize: 'vertical', marginBottom: '0.5rem', outline: 'none' }}
                     />
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                      <button onClick={() => setEditingIndex(null)} style={{ background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.4rem 0.8rem', cursor: 'pointer' }}>Cancel</button>
-                      <button onClick={() => handleSaveEdit(i)} className="btn-primary" style={{ padding: '0.4rem 0.8rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>Save & Submit</button>
+                      <button onClick={() => setEditingIndex(null)} style={{ width: 'auto', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-main)', padding: '0.4rem 0.8rem', cursor: 'pointer' }}>Cancel</button>
+                      <button onClick={() => handleSaveEdit(i)} className="btn-primary" style={{ width: 'auto', padding: '0.4rem 0.8rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>Save & Submit</button>
                     </div>
                   </div>
                 ) : (
@@ -1158,7 +1169,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                     </div>
                     <button
                       onClick={() => { setEditingIndex(i); setEditValue(m.content); }}
-                      style={{ background: 'transparent', color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}
+                      style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}
                     >
                       <Pencil size={12} /> Edit
                     </button>
@@ -1322,7 +1333,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             placeholder="Ask Veda..."
             disabled={loading}
           />
-          <button onClick={() => handleSend()} disabled={loading || !input.trim()} className="btn-primary" style={{ padding: isMobile ? '0 1rem' : '0 1.25rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>
+          <button onClick={() => handleSend()} disabled={loading || !input.trim()} className="btn-primary" style={{ width: 'auto', padding: isMobile ? '0 1rem' : '0 1.25rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>
             <Send size={20} />
           </button>
         </div>
