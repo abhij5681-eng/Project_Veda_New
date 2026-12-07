@@ -411,6 +411,90 @@ async def shared_chat_stream(req: SharedChatReq, request: Request):
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 
+class CloneSharedReq(BaseModel):
+    share_token: str
+    target_email: str
+
+
+@app.post("/api/share/clone")
+def clone_shared_workspace(req: CloneSharedReq):
+    """Copies indexed document chunks and concept list from a shared workspace into the recipient's account."""
+    supabase = get_supabase()
+    share_res = (
+        supabase.table("shared_workspaces")
+        .select("owner_email, workspace_id")
+        .eq("share_token", req.share_token)
+        .eq("is_active", True)
+        .execute()
+    )
+    if not share_res.data:
+        raise HTTPException(status_code=404, detail="Shared workspace not found.")
+
+    owner_email = share_res.data[0]["owner_email"]
+    workspace_id = share_res.data[0]["workspace_id"]
+    target_subject = workspace_id if owner_email == req.target_email else f"{workspace_id} (Shared)"
+
+    if owner_email == req.target_email:
+        return {"status": "success", "subject": workspace_id}
+
+    # 1. Copy indexed chunks + existing embeddings directly (zero re-embedding cost)
+    docs_res = (
+        supabase.table("veda_documents")
+        .select("source, content, embedding")
+        .eq("user_email", owner_email)
+        .eq("subject", workspace_id)
+        .execute()
+    )
+    docs = docs_res.data or []
+    if docs:
+        supabase.table("veda_documents").delete().eq("user_email", req.target_email).eq("subject", target_subject).execute()
+        cloned_docs = [
+            {
+                "user_email": req.target_email,
+                "subject": target_subject,
+                "source": d["source"],
+                "content": d["content"],
+                "embedding": d["embedding"],
+            }
+            for d in docs
+        ]
+        for i in range(0, len(cloned_docs), 20):
+            supabase.table("veda_documents").insert(cloned_docs[i : i + 20]).execute()
+
+    # 2. Copy syllabus concepts with fresh SM-2 defaults
+    concepts_res = (
+        supabase.table("concept_mastery")
+        .select("concept_name")
+        .eq("user_email", owner_email)
+        .eq("workspace_id", workspace_id)
+        .execute()
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    concept_rows = [
+        {
+            "user_email": req.target_email,
+            "workspace_id": target_subject,
+            "concept_name": c["concept_name"],
+            "status": "Untested",
+            "correct_count": 0,
+            "total_attempts": 0,
+            "repetition_count": 0,
+            "ease_factor": 2.5,
+            "interval_days": 0,
+            "next_review_at": now_iso,
+            "updated_at": now_iso,
+        }
+        for c in (concepts_res.data or [])
+        if c.get("concept_name")
+    ]
+    if concept_rows:
+        supabase.table("concept_mastery").upsert(
+            concept_rows,
+            on_conflict="user_email,workspace_id,concept_name",
+            ignore_duplicates=True,
+        ).execute()
+
+    return {"status": "success", "subject": target_subject}
 
 @app.post("/api/upload", status_code=202)
 async def upload_file(
