@@ -3,14 +3,10 @@ import os
 from pypdf import PdfReader
 from docx import Document
 from pptx import Presentation
-from google import genai
 from google.genai import types
-
-# Initialize Gemini client using your existing environment variable
-client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+from llm_router import llm_router
 
 SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".docx", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp"}
-VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
 
 def _extract_pdf(file_bytes: bytes) -> str:
@@ -84,6 +80,10 @@ def _extract_pptx(file_bytes: bytes) -> str:
 
 
 def _extract_image_with_gemini(file_bytes: bytes, mime_type: str, filename: str) -> str:
+    """
+    Uses modality='multimodal' so llm_router fails over strictly between
+    Gemini Primary and Gemini Backup (never routing images to text-only Groq).
+    """
     prompt = (
         "You are indexing an academic study image into a student's knowledge base. "
         "1) Transcribe all visible text, headings, labels, code, and mathematical equations accurately. "
@@ -91,25 +91,17 @@ def _extract_image_with_gemini(file_bytes: bytes, mime_type: str, filename: str)
         "relationships, and key takeaways clearly so a student can study and be quizzed on it."
     )
 
-    last_error = None
-    for model_name in VISION_MODELS:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-                    prompt,
-                ],
-            )
-            extracted = (response.text or "").strip()
-            if extracted:
-                return f"[Visual Study Material: {filename}]\n{extracted}"
-        except Exception as e:
-            print(f"Vision extraction failed on {model_name}, trying next fallback: {e}")
-            last_error = e
-
-    if last_error:
-        raise last_error
+    extracted = llm_router.generate_text(
+        task_type="diagram_caption",
+        user_prompt=prompt,
+        contents=[
+            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        modality="multimodal",
+    )
+    if extracted:
+        return f"[Visual Study Material: {filename}]\n{extracted}"
     return ""
 
 

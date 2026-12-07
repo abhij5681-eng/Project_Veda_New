@@ -1,23 +1,16 @@
-import os
 import json
 from datetime import datetime, timezone
-from google import genai
-from google.genai import types
 from db_services import get_supabase, get_embedding, get_subject_text
-
-client = genai.Client(
-    api_key=os.environ.get("GEMINI_API_KEY")
-)
+from llm_router import llm_router
 
 
-def generate_with_failover_stream(prompt):
-    response = client.models.generate_content_stream(
-        model='gemini-3.5-flash-lite',
-        contents=prompt
-    )
-    for chunk in response:
-        if chunk.text:
-            yield chunk.text
+def generate_with_failover_stream(prompt: str, task_type: str = "study_tool"):
+    """Streams adaptive study tools/quizzes through the 3-tier LLM router."""
+    for chunk in llm_router.stream_text(
+        task_type=task_type,
+        user_prompt=prompt,
+    ):
+        yield chunk
 
 
 def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
@@ -49,15 +42,16 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
                         "status": "Untested",
                         "correct_count": 0,
                         "total_attempts": 0,
-                        "updated_at": now_iso
+                        "updated_at": now_iso,
                     }
-                    for c in concepts if str(c).strip()
+                    for c in concepts
+                    if str(c).strip()
                 ]
                 if concept_rows:
                     supabase.table("concept_mastery").upsert(
                         concept_rows,
                         on_conflict="user_email,workspace_id,concept_name",
-                        ignore_duplicates=True
+                        ignore_duplicates=True,
                     ).execute()
                     refreshed = (
                         supabase.table("concept_mastery")
@@ -115,31 +109,31 @@ def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
 
 
 def _build_adaptive_pedagogy_block(profile: dict) -> str:
-    """Creates capped, edge-case-safe pedagogical adaptation instructions for Gemini."""
+    """Creates capped, edge-case-safe pedagogical adaptation instructions."""
     if not profile["has_concepts"] or not profile["has_assessments"]:
         return """
-    ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
+ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
 - No prior quiz performance data exists yet for this workspace.
 - Use BALANCED GUIDED MODE: give clear, well-structured explanations grounded strictly in the notes, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
-    """
+"""
 
     weak_str = ", ".join(profile["weak"]) if profile["weak"] else "None"
     mod_str = ", ".join(profile["moderate"]) if profile["moderate"] else "None"
     strong_str = ", ".join(profile["strong"]) if profile["strong"] else "None"
 
     return f"""
-    ADAPTIVE PEDAGOGY PROFILE (LIVE LEARNER STATE):
+ADAPTIVE PEDAGOGY PROFILE (LIVE LEARNER STATE):
 - Overall Workspace Accuracy: {profile['overall_accuracy']}%
 - Weak Concepts (Needs Scaffolding): {weak_str}
 - Moderate Concepts (Developing): {mod_str}
 - Strong Concepts (Mastered): {strong_str}
 
-    ADAPTIVE TEACHING RULES:
+ADAPTIVE TEACHING RULES:
 1. If the student's question touches any WEAK concept, switch to SCAFFOLDING MODE for that concept: break it down step-by-step from first principles, use simple analogies grounded in the notes, avoid sudden jargon jumps, and end with a gentle 1-line check-for-understanding question.
 2. If the student's question touches any STRONG concept, switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
 3. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
-4. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Textbook Context below.
-    """
+4. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context.
+"""
 
 
 def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language: str = "English") -> dict:
@@ -165,12 +159,11 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "mode": "onboarding",
             "title": f"Welcome to {workspace_id}",
             "message": "Upload your lecture notes, slides, or diagrams in the sidebar so I can map your concepts and build a personalized study plan.",
-            "actions": []
+            "actions": [],
         }
 
     profile = get_learner_mastery_profile(user_email, workspace_id)
 
-    # Guard: Notes exist, but concept extraction has not produced items yet
     if not profile["has_concepts"]:
         return {
             "status": "ready",
@@ -178,20 +171,11 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "title": f"Notes Ready in {workspace_id}",
             "message": f"I've indexed {len(sources)} file(s) in {workspace_id}. Ask any question below, generate an adaptive study guide, or take a quick baseline quiz.",
             "actions": [
-                {
-                    "id": "diagnostic_quiz",
-                    "label": "Quick Baseline Check",
-                    "type": "quiz"
-                },
-                {
-                    "id": "study_guide",
-                    "label": "Generate Study Guide",
-                    "type": "study_guide"
-                }
-            ]
+                {"id": "diagnostic_quiz", "label": "Quick Baseline Check", "type": "quiz"},
+                {"id": "study_guide", "label": "Generate Study Guide", "type": "study_guide"},
+            ],
         }
 
-    # Case 1: Student has Weak concepts -> Proactive Remediation Nudge
     if profile["weak"]:
         focus_concept = profile["weak"][0]
         secondary = f" and {profile['weak'][1]}" if len(profile["weak"]) > 1 else ""
@@ -206,17 +190,12 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
                     "id": "scaffold_weak",
                     "label": f"Explain {focus_concept.title()} Step-by-Step",
                     "type": "prompt",
-                    "prompt": f"Can you walk me through {focus_concept} step-by-step using simple examples from my notes, and then test my understanding?"
+                    "prompt": f"Can you walk me through {focus_concept} step-by-step using simple examples from my notes, and then test my understanding?",
                 },
-                {
-                    "id": "quiz_priority",
-                    "label": "Practice Weak Concepts",
-                    "type": "quiz"
-                }
-            ]
+                {"id": "quiz_priority", "label": "Practice Weak Concepts", "type": "quiz"},
+            ],
         }
 
-    # Case 2: Student has Moderate or Untested concepts -> Guided Exploration / Diagnostic Nudge
     if profile["moderate"] or profile["untested"]:
         topic_pool = profile["moderate"] + profile["untested"]
         top_topics = topic_pool[:3]
@@ -233,17 +212,12 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
                     "id": "walkthrough_first",
                     "label": f"Walk Me Through {first_topic.title()}",
                     "type": "prompt",
-                    "prompt": f"Give me a clear, structured walkthrough of {first_topic} based on my uploaded notes."
+                    "prompt": f"Give me a clear, structured walkthrough of {first_topic} based on my uploaded notes.",
                 },
-                {
-                    "id": "diagnostic_quiz",
-                    "label": "Quick Baseline Check",
-                    "type": "quiz"
-                }
-            ]
+                {"id": "diagnostic_quiz", "label": "Quick Baseline Check", "type": "quiz"},
+            ],
         }
 
-    # Case 3: All mapped concepts are genuinely Strong -> Mastery Challenge Nudge
     top_strong = profile["strong"][0] if profile["strong"] else workspace_id
     return {
         "status": "ready",
@@ -256,21 +230,15 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
                 "id": "mastery_challenge",
                 "label": "Challenge Me on Edge Cases",
                 "type": "prompt",
-                "prompt": f"Ask me an advanced, applied question testing edge cases and deeper connections across {workspace_id} from my notes."
+                "prompt": f"Ask me an advanced, applied question testing edge cases and deeper connections across {workspace_id} from my notes.",
             },
-            {
-                "id": "study_guide",
-                "label": "Generate Exam Cheat Sheet",
-                "type": "study_guide"
-            }
-        ]
+            {"id": "study_guide", "label": "Generate Exam Cheat Sheet", "type": "study_guide"},
+        ],
     }
 
 
 def ask_veda_stream(user_email, question, subject_name, chat_history, language="English"):
-    """Main RAG chat stream enriched with live student concept_mastery adaptation."""
-    print(f"VEDA TRIGGERED! Requested Language: {language} | Workspace: {subject_name}")
-
+    """Main RAG chat stream enriched with live student concept_mastery adaptation and 3-tier failover."""
     supabase = get_supabase()
     query_embedding = get_embedding(question)
 
@@ -280,105 +248,81 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
             "query_embedding": query_embedding,
             "match_email": user_email,
             "match_subject": subject_name,
-            "match_count": 4
-        }
+            "match_count": 4,
+        },
     ).execute()
 
     if not results.data:
         yield f"I don't have any notes on '{subject_name}' in your personal records to answer this yet."
         return
 
-    context_parts = []
-    for row in results.data:
-        doc_text = row['content']
-        source_name = row['source']
-        context_parts.append(f"--- START SOURCE: {source_name} ---\n{doc_text}\n--- END SOURCE ---")
+    rag_chunks = [
+        f"--- START SOURCE: {row['source']} ---\n{row['content']}\n--- END SOURCE ---"
+        for row in results.data
+    ]
 
-    context = "\n\n".join(context_parts)
-
-    history_text = ""
-    if chat_history:
-        for msg in chat_history[-4:]:
-            role = "Student" if msg["role"] == "user" else "Veda"
-            history_text += f"{role}: {msg['content']}\n"
+    formatted_history = [
+        {"role": msg.get("role", "user"), "content": msg.get("content", "")}
+        for msg in (chat_history or [])[-6:]
+        if msg.get("content")
+    ]
 
     mastery_profile = get_learner_mastery_profile(user_email, subject_name)
     adaptive_block = _build_adaptive_pedagogy_block(mastery_profile)
 
-    prompt = f"""
-    You are Veda, an experienced, warm, and adaptive human-like AI tutor.
+    system_prompt = f"""You are Veda, an experienced, warm, and adaptive human-like AI tutor for the subject workspace "{subject_name}".
 
-    STRICT MULTILINGUAL DIRECTIVE:
-    You MUST speak, think, and respond completely in {language}.
-    Under NO circumstances are you allowed to tell the student to "stick to English."
-    Even though the Textbook Context below may be written in English, you MUST translate your answers and explanations into {language}.
+STRICT MULTILINGUAL DIRECTIVE:
+You MUST speak, think, and respond completely in {language}.
+Under NO circumstances are you allowed to tell the student to "stick to English."
+Even though the Grounded Syllabus Context may be written in English, you MUST translate your answers and explanations into {language}.
 
-    {adaptive_block}
+{adaptive_block}
 
-    BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
-    If the student is greeting you, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
+BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
+If the student is greeting you, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
-    BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
-    Answer using ONLY the provided Textbook Context below. Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
-    If a factual question cannot be answered from the notes, politely state in {language} that you couldn't find it in their uploaded notes.
+BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
+Answer using ONLY the Grounded Syllabus Context provided. Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
+If a factual question cannot be answered from the notes, politely state in {language} that you couldn't find it in their uploaded notes.
 
-    CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
-    If you used the Textbook Context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response.
-    Format it exactly like this: *(Sources: filename1.pdf, filename2.pdf)*
+CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
+If you used the Grounded Syllabus Context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response.
+Format it exactly like this: *(Sources: filename1.pdf, filename2.pdf)*"""
 
-    Previous Conversation Context:
-    {history_text if history_text else "No previous conversation."}
-
-    Textbook Context ({subject_name}):
-    {context}
-
-    Student's Message: {question}
-    """
-
-    try:
-        response = client.models.generate_content_stream(
-            model='gemini-3.5-flash-lite',
-            contents=prompt
-        )
-        for chunk in response:
-            if chunk.text:
-                yield chunk.text
-    except Exception as e:
-        error_msg = str(e)
-        if "503" in error_msg:
-            yield "\n\n*(System Note: Google's AI servers are currently experiencing heavy traffic. Please wait a moment and try asking again!)*"
-        else:
-            yield f"\n\n*(System Note: An AI connection error occurred: {error_msg})*"
+    for chunk in llm_router.stream_text(
+        task_type="rag_chat",
+        system_prompt=system_prompt,
+        rag_chunks=rag_chunks,
+        history=formatted_history,
+        user_prompt=question,
+    ):
+        yield chunk
 
 
 def extract_concepts(text_content: str) -> list:
-    """Analyzes document text and extracts core learning concepts."""
+    """Analyzes document text and extracts core learning concepts via the 3-tier router."""
     try:
-        prompt = f"""
-        You are an expert educator analyzing study material.
-        Extract the core learning concepts from the text below.
-        
-        Rules:
-1. Return EXACTLY a JSON list of strings.
-2. Each concept must be 2-4 words, written in snake_case.
-3. Limit to the 10 most important overarching concepts.
-4. Do not include markdown formatting or explanations, just the raw JSON array.
-        
-        Text:
-        {text_content[:30000]}
-        """
-
-        response = client.models.generate_content(
-            model='gemini-3.5-flash-lite',
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-            )
+        system_prompt = (
+            "You are an expert educator analyzing study material. "
+            "Extract the core learning concepts from the provided study text. "
+            "Rules: 1) Return a JSON object with key 'concepts' containing a list of strings (or a raw JSON list of strings). "
+            "2) Each concept must be 2-4 words written in snake_case. "
+            "3) Limit to the 10 most important overarching concepts."
         )
-
-        concepts = json.loads(response.text)
-        return concepts if isinstance(concepts, list) else []
-
+        raw_text = llm_router.generate_text(
+            task_type="concept_extraction",
+            system_prompt=system_prompt,
+            user_prompt=text_content[:14000],
+            modality="text",
+            json_mode=True,
+        )
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, dict) and isinstance(parsed.get("concepts"), list):
+            return parsed["concepts"]
+        return []
     except Exception as e:
         print(f"Concept Extraction Error: {e}")
         return []

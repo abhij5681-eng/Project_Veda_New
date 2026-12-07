@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -374,16 +374,19 @@ def update_chat_history(req: UpdateHistoryReq):
         raise HTTPException(status_code=500, detail="Failed to save edited message")
 
 @app.post("/api/chat/stream")
-def chat_stream(req: ChatReq):
+async def chat_stream(req: ChatReq, request: Request):
     chat_history = load_chat_history(req.user_email, req.subject)
     save_chat_message(req.user_email, req.subject, "user", req.question)
 
-    def event_generator():
+    async def event_generator():
         full_response = ""
         for chunk in ask_veda_stream(req.user_email, req.question, req.subject, chat_history, req.language):
+            if await request.is_disconnected():
+                break
             full_response += chunk
             yield chunk
-        save_chat_message(req.user_email, req.subject, "assistant", full_response)
+        if full_response.strip():
+            save_chat_message(req.user_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 

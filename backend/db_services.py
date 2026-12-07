@@ -8,22 +8,31 @@ from google.genai import types
 # Delete the SentenceTransformer model line entirely!
 
 def get_embedding(text: str):
-    """Generates embeddings using Gemini's free API instead of a local model"""
-    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-    
-    response = client.models.embed_content(
-        model="gemini-embedding-001",  # <-- Make sure it says gemini-embedding-001 here
-        contents=text,
-        config=types.EmbedContentConfig(output_dimensionality=384) 
-    )
-    
-    return response.embeddings[0].values
+    """Generates 384-d embeddings with automatic Primary -> Backup Gemini key failover."""
+    keys = [
+        k.strip()
+        for k in [os.getenv("GEMINI_API_KEY", ""), os.getenv("GEMINI_API_KEY_BACKUP", "")]
+        if k and k.strip()
+    ]
+    last_err = None
+    for api_key in keys:
+        try:
+            client = genai.Client(api_key=api_key)
+            response = client.models.embed_content(
+                model="gemini-embedding-001",
+                contents=text,
+                config=types.EmbedContentConfig(output_dimensionality=384),
+            )
+            return response.embeddings[0].values
+        except Exception as e:
+            last_err = e
+            continue
+    raise last_err or RuntimeError("No valid Gemini API key configured for embeddings.")
 
 def get_supabase() -> Client:
     url = os.environ.get("SUPABASE_URL")
     key = os.environ.get("SUPABASE_KEY")
     return create_client(url, key)
-
 
 def process_pdf(file_bytes):
     """Extracts text from PDF bytes and splits it into manageable chunks."""
