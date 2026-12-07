@@ -14,6 +14,7 @@ from pydantic import BaseModel
 import edge_tts
 
 from ingestion_worker import run_background_ingestion
+from llm_router import llm_router
 from db_services import (
     delete_workspace,
     process_pdf,
@@ -487,3 +488,53 @@ Uploaded Notes ({req.subject}):
             save_chat_message(req.user_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
+
+
+# --- OPERATIONAL TELEMETRY ENDPOINT ---
+@app.get("/api/admin/telemetry")
+def get_router_telemetry(hours: int = 24):
+    """Returns live circuit-breaker states and persistent 24h LLM routing metrics."""
+    since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    supabase = get_supabase()
+    res = (
+        supabase.table("llm_telemetry")
+        .select("task_type, provider_used, attempts, failover_reason, latency_ms, is_success, created_at")
+        .gte("created_at", since_iso)
+        .order("created_at", desc=True)
+        .limit(500)
+        .execute()
+    )
+    rows = res.data or []
+    total = len(rows)
+    successes = sum(1 for r in rows if r.get("is_success"))
+    failovers = sum(1 for r in rows if (r.get("attempts") or 1) > 1)
+
+    by_provider = {}
+    for r in rows:
+        p = r.get("provider_used", "unknown")
+        by_provider.setdefault(p, {"requests": 0, "avg_latency_ms": 0.0, "_sum_lat": 0.0})
+        by_provider[p]["requests"] += 1
+        by_provider[p]["_sum_lat"] += float(r.get("latency_ms") or 0)
+
+    for p, stats in by_provider.items():
+        stats["avg_latency_ms"] = round(stats["_sum_lat"] / stats["requests"], 1) if stats["requests"] else 0.0
+        del stats["_sum_lat"]
+
+    circuits = {
+        name: {
+            "state": h.state,
+            "failure_count": h.failure_count,
+            "avg_latency_ms": round(h.avg_latency_ms, 1),
+        }
+        for name, h in llm_router.health.items()
+    }
+
+    return {
+        "window_hours": hours,
+        "total_requests": total,
+        "success_rate_pct": round((successes / total) * 100, 1) if total else 100.0,
+        "failover_events": failovers,
+        "by_provider": by_provider,
+        "live_circuits": circuits,
+        "recent_logs": rows[:20],
+    }

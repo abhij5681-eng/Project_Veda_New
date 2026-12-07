@@ -3,11 +3,13 @@ import time
 import uuid
 import random
 import logging
-from dataclasses import dataclass, field
+import threading
+from dataclasses import dataclass
 from typing import Any, Dict, Generator, List, Optional
 from google import genai
 from google.genai import types
 from groq import Groq
+from db_services import get_supabase
 
 logger = logging.getLogger("veda.llm_router")
 if not logger.handlers:
@@ -76,6 +78,34 @@ class VedaLLMRouter:
             "gemini_backup": ProviderHealth("gemini_backup", cooldown_sec=60.0),
             "groq_fallback": ProviderHealth("groq_fallback", cooldown_sec=45.0),
         }
+
+    @staticmethod
+    def _persist_telemetry(
+        req_id: str,
+        task_type: str,
+        provider_used: str,
+        attempts: int,
+        failover_reason: str,
+        latency_ms: float,
+        is_success: bool,
+    ) -> None:
+        """Fire-and-forget telemetry insert so Supabase I/O never adds latency to LLM responses."""
+        def _worker():
+            try:
+                supabase = get_supabase()
+                supabase.table("llm_telemetry").insert({
+                    "request_id": req_id,
+                    "task_type": task_type,
+                    "provider_used": provider_used,
+                    "attempts": attempts,
+                    "failover_reason": failover_reason,
+                    "latency_ms": latency_ms,
+                    "is_success": is_success,
+                }).execute()
+            except Exception as e:
+                logger.debug("Telemetry write skipped: %s", e)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     @staticmethod
     def _classify_error(err: Exception) -> str:
@@ -164,7 +194,6 @@ class VedaLLMRouter:
         failover_reason = "none"
 
         tiers = self._candidate_tiers(modality)
-        # If all circuits are OPEN, probe primary first rather than failing blindly
         active_tiers = [t for t in tiers if self.health[t].allow_request()] or tiers
 
         for tier in active_tiers:
@@ -209,6 +238,7 @@ class VedaLLMRouter:
                         "req=%s task=%s provider=%s attempts=%d reason=%s latency_ms=%.1f",
                         req_id, task_type, tier, attempts, failover_reason, latency_ms
                     )
+                    self._persist_telemetry(req_id, task_type, tier, attempts, failover_reason, latency_ms, True)
                     return text
 
                 except Exception as exc:
@@ -217,13 +247,13 @@ class VedaLLMRouter:
                     is_quota = err_kind == "quota"
                     self.health[tier].record_failure(is_quota=is_quota)
 
-                    # Fail over immediately on quota/auth/bad_request; retry once with jitter on transient glitches
                     if err_kind in ("quota", "auth", "bad_request") or try_idx == max_tries - 1:
                         break
                     backoff = (0.4 * (2 ** try_idx)) + random.uniform(0.05, 0.25)
                     time.sleep(backoff)
 
         logger.error("req=%s task=%s ALL_PROVIDERS_FAILED attempts=%d last_reason=%s", req_id, task_type, attempts, failover_reason)
+        self._persist_telemetry(req_id, task_type, "none", attempts, failover_reason, 0.0, False)
         raise RuntimeError(
             "Veda's AI tutors are temporarily busy due to high demand. Your notes and progress are saved—please try again in a moment."
         )
@@ -290,6 +320,7 @@ class VedaLLMRouter:
                     "req=%s task=%s provider=%s attempts=%d reason=%s latency_ms=%.1f",
                     req_id, task_type, tier, attempts, failover_reason, latency_ms
                 )
+                self._persist_telemetry(req_id, task_type, tier, attempts, failover_reason, latency_ms, True)
                 return
 
             except Exception as exc:
@@ -298,15 +329,17 @@ class VedaLLMRouter:
                 self.health[tier].record_failure(is_quota=(err_kind == "quota"))
 
                 if first_token_emitted:
-                    # Mid-stream failure: do NOT switch providers mid-sentence
+                    latency_ms = round((time.monotonic() - t0) * 1000, 1)
                     logger.warning(
                         "req=%s task=%s mid_stream_abort provider=%s reason=%s",
                         req_id, task_type, tier, failover_reason
                     )
+                    self._persist_telemetry(req_id, task_type, tier, attempts, failover_reason, latency_ms, False)
                     yield "\n\n*(Connection interrupted mid-response. Please click Regenerate to continue.)*"
                     return
 
         logger.error("req=%s task=%s ALL_STREAM_PROVIDERS_FAILED attempts=%d last_reason=%s", req_id, task_type, attempts, failover_reason)
+        self._persist_telemetry(req_id, task_type, "none", attempts, failover_reason, 0.0, False)
         yield "Veda's AI tutors are temporarily busy due to high demand. Your workspace and notes are safe—please retry in a few seconds."
 
     @staticmethod
