@@ -302,3 +302,20 @@ export async function streamSharedChat(shareToken, question, history, onChunk, l
     onChunk(decoder.decode(value, { stream: true }));
   }
 }
+
+export async function cloneSharedWorkspace(shareToken, targetEmail) {
+  const res = await fetch(`${API_BASE}/share/clone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ share_token: shareToken, target_email: targetEmail }),
+  });
+  if (!res.ok) {
+    let msg = "Failed to save shared workspace";
+    try {
+      const errData = await res.json();
+      msg = errData.detail || msg;
+    } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}

@@ -8,16 +8,17 @@ import {
   ArrowRight,
   Loader2,
   AlertCircle,
-  BookMarked
+  Download
 } from 'lucide-react';
 
-export default function SharedWorkspaceView({ shareToken, onExitShare }) {
+export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyVeda, onExitShare }) {
   const [meta, setMeta] = useState(null);
   const [loadingMeta, setLoadingMeta] = useState(true);
   const [metaError, setMetaError] = useState('');
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [cloning, setCloning] = useState(false);
   const messagesEndRef = useRef(null);
 
   useEffect(() => {
@@ -40,6 +41,17 @@ export default function SharedWorkspaceView({ shareToken, onExitShare }) {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [messages, streaming]);
+
+  const handleSaveClick = async () => {
+    if (cloning) return;
+    setCloning(true);
+    try {
+      await onSaveToMyVeda(shareToken);
+    } catch (err) {
+      alert(err.message || 'Could not import shared workspace.');
+      setCloning(false);
+    }
+  };
 
   const handleSend = async (overridePrompt = null) => {
     const question = (overridePrompt || input).trim();
@@ -114,12 +126,28 @@ export default function SharedWorkspaceView({ shareToken, onExitShare }) {
           </div>
         </div>
 
-        <button
-          onClick={onExitShare}
-          style={{ width: 'auto', background: '#8b5cf6', color: '#fff', padding: '0.5rem 0.95rem', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
-        >
-          Open My Veda <ArrowRight size={14} />
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button
+            onClick={handleSaveClick}
+            disabled={cloning}
+            style={{ width: 'auto', background: '#8b5cf6', color: '#fff', padding: '0.5rem 0.95rem', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+          >
+            {cloning ? (
+              <><Loader2 size={14} /> Saving to Veda...</>
+            ) : userEmail ? (
+              <><Download size={14} /> Save & Continue in My Veda</>
+            ) : (
+              <><Download size={14} /> Log In & Save to My Veda</>
+            )}
+          </button>
+
+          <button
+            onClick={onExitShare}
+            style={{ width: 'auto', background: 'transparent', border: '1px solid var(--border)', color: 'var(--text-muted)', padding: '0.5rem 0.85rem', borderRadius: '8px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+          >
+            My Workspaces <ArrowRight size={13} />
+          </button>
+        </div>
       </div>
 
       {/* Sources & Concepts Strip */}
@@ -141,7 +169,7 @@ export default function SharedWorkspaceView({ shareToken, onExitShare }) {
             <Sparkles size={32} color="#8b5cf6" />
             <h3 style={{ margin: 0, fontSize: '1.35rem' }}>Ask Veda About {meta.workspace_id}</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', margin: 0 }}>
-              Every answer is strictly grounded in the {meta.files.length} study document(s) shared in this workspace.
+              Ask quick questions here in guest mode, or click <strong>Save & Continue in My Veda</strong> to clone these notes into your account for quizzes and spaced repetition.
             </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.5rem', marginTop: '0.35rem' }}>
               <button

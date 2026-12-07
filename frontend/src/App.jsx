@@ -4,7 +4,7 @@ import Sidebar from './components/Sidebar';
 import ChatInterface from './components/ChatInterface';
 import Settings from './components/Settings';
 import SharedWorkspaceView from './components/SharedWorkspaceView';
-import { getInventory, getUserPreferences, updateUserPreferences } from './api';
+import { getInventory, getUserPreferences, updateUserPreferences, cloneSharedWorkspace } from './api';
 import SessionGuardian from './components/SessionGuardian';
 
 const DEFAULT_PREFS = {
@@ -48,6 +48,23 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  const clearShareUrlParam = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('share');
+    window.history.replaceState({}, '', url.toString());
+    setShareToken(null);
+  };
+
+  const refreshInventoryForUser = async (targetEmail = userEmail) => {
+    if (!targetEmail) return;
+    try {
+      const data = await getInventory(targetEmail);
+      setInventory(data);
+    } catch (err) {
+      console.error("Failed to load inventory", err);
+    }
+  };
+
   useEffect(() => {
     if (userEmail) {
       setCurrentView('chat');
@@ -57,7 +74,7 @@ export default function App() {
       setLanguage(getSavedPref(userEmail, 'language', DEFAULT_PREFS.language));
       setDisplayName(getSavedPref(userEmail, 'display_name', DEFAULT_PREFS.displayName));
 
-      refreshInventory();
+      refreshInventoryForUser(userEmail);
       loadCloudPreferences(userEmail);
     } else {
       setCurrentView('chat');
@@ -113,20 +130,39 @@ export default function App() {
     }
   };
 
-  const refreshInventory = async () => {
-    if (!userEmail) return;
-    try {
-      const data = await getInventory(userEmail);
-      setInventory(data);
-    } catch (err) {
-      console.error("Failed to load inventory", err);
-    }
-  };
-
-  const handleLoginSuccess = (email) => {
+  const handleLoginSuccess = async (email) => {
     localStorage.setItem('veda_user', email);
     setCurrentView('chat');
     setUserEmail(email);
+
+    const pendingToken = sessionStorage.getItem('veda_pending_share_clone');
+    if (pendingToken) {
+      sessionStorage.removeItem('veda_pending_share_clone');
+      try {
+        const res = await cloneSharedWorkspace(pendingToken, email);
+        await refreshInventoryForUser(email);
+        if (res?.subject) {
+          setActiveSubject(res.subject);
+        }
+      } catch (err) {
+        console.error("Pending share clone failed:", err);
+      }
+    }
+  };
+
+  const handleSaveToMyVeda = async (token) => {
+    if (!userEmail) {
+      sessionStorage.setItem('veda_pending_share_clone', token);
+      clearShareUrlParam();
+      return;
+    }
+
+    const res = await cloneSharedWorkspace(token, userEmail);
+    await refreshInventoryForUser(userEmail);
+    clearShareUrlParam();
+    if (res?.subject) {
+      setActiveSubject(res.subject);
+    }
   };
 
   const toggleTheme = async () => {
@@ -191,17 +227,15 @@ export default function App() {
     });
   };
 
-  const handleExitShare = () => {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('share');
-    window.history.replaceState({}, '', url.toString());
-    setShareToken(null);
-  };
-
   if (shareToken) {
     return (
       <div className={theme === 'light' ? 'light-mode' : ''} style={{ backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)', minHeight: '100vh' }}>
-        <SharedWorkspaceView shareToken={shareToken} onExitShare={handleExitShare} />
+        <SharedWorkspaceView
+          shareToken={shareToken}
+          userEmail={userEmail}
+          onSaveToMyVeda={handleSaveToMyVeda}
+          onExitShare={clearShareUrlParam}
+        />
       </div>
     );
   }
@@ -243,7 +277,7 @@ export default function App() {
             setCurrentView('chat'); 
             if(isMobile) setSidebarOpen(false); 
           }}
-          refreshInventory={refreshInventory}
+          refreshInventory={() => refreshInventoryForUser(userEmail)}
           onLogout={handleLogout}
           isMobile={isMobile}
           onClose={() => setSidebarOpen(false)}
