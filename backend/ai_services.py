@@ -340,11 +340,23 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
     ]
 
     display_name = "" if is_guest else _get_user_display_name(user_email)
-    learner_identity_line = (
-        f"LEARNER NAME: Address the student naturally as '{display_name}' when greeting or encouraging them (do not overuse their name in every sentence).\n"
-        if display_name
-        else ""
-    )
+    is_first_turn = len(formatted_history) == 0
+
+    if display_name and is_first_turn:
+        learner_identity_line = (
+            f"LEARNER IDENTITY: The student's name is '{display_name}'. "
+            f"If the student opens with a casual greeting, greet them warmly once using '{display_name}'. "
+            f"If they jump straight into an academic question, answer directly without greeting fluff.\n"
+        )
+    elif display_name:
+        learner_identity_line = (
+            f"LEARNER IDENTITY: The student's name is '{display_name}'. "
+            f"CRITICAL: This is an ongoing conversation—DO NOT start your response with 'Hello {display_name}', 'Hi {display_name}', or any repetitive greeting. Jump straight into answering or continuing the discussion naturally.\n"
+        )
+    else:
+        learner_identity_line = (
+            "CONVERSATION FLOW: If this is a follow-up turn in an ongoing chat, DO NOT open with 'Hello!' or 'Hi!'. Jump straight into the content.\n"
+        )
 
     mastery_profile = get_learner_mastery_profile(user_email, subject_name)
     adaptive_block = _build_adaptive_pedagogy_block(mastery_profile)
@@ -359,7 +371,7 @@ Even though the Grounded Syllabus Context may be written in English, you MUST tr
 {adaptive_block}
 
 BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
-If the student is greeting you, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
+If the student is greeting you on a fresh session, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
 BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
 Answer using ONLY the Grounded Syllabus Context provided. Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
