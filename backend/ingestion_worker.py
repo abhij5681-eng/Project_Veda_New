@@ -68,9 +68,9 @@ def run_background_ingestion(
                 supabase.table("veda_documents").insert(batch).execute()
                 batch.clear()
                 _update_job(job_id, processed_chunks=idx)
-                time.sleep(0.15)  # Smooth burst protection for large textbooks
+                time.sleep(0.15)
 
-        # 5. Extract & upsert syllabus concepts into concept_mastery
+        # 5. Extract & upsert syllabus concepts with SM-2 defaults into concept_mastery
         full_text = "\n".join(chunks)[:30000]
         concepts = extract_concepts(full_text)
         if concepts:
@@ -83,6 +83,10 @@ def run_background_ingestion(
                     "status": "Untested",
                     "correct_count": 0,
                     "total_attempts": 0,
+                    "repetition_count": 0,
+                    "ease_factor": 2.5,
+                    "interval_days": 0,
+                    "next_review_at": now_iso,
                     "updated_at": now_iso,
                 }
                 for c in concepts

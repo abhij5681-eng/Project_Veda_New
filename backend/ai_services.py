@@ -1,7 +1,18 @@
 import json
+from typing import Optional
 from datetime import datetime, timezone
 from db_services import get_supabase, get_embedding, get_subject_text
 from llm_router import llm_router
+
+
+def _parse_iso_utc(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
 
 
 def generate_with_failover_stream(prompt: str, task_type: str = "study_tool"):
@@ -19,7 +30,7 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
     try:
         res = (
             supabase.table("concept_mastery")
-            .select("concept_name, status, correct_count, total_attempts")
+            .select("concept_name, status, correct_count, total_attempts, next_review_at")
             .eq("user_email", user_email)
             .eq("workspace_id", workspace_id)
             .execute()
@@ -42,6 +53,10 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
                         "status": "Untested",
                         "correct_count": 0,
                         "total_attempts": 0,
+                        "repetition_count": 0,
+                        "ease_factor": 2.5,
+                        "interval_days": 0,
+                        "next_review_at": now_iso,
                         "updated_at": now_iso,
                     }
                     for c in concepts
@@ -55,7 +70,7 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
                     ).execute()
                     refreshed = (
                         supabase.table("concept_mastery")
-                        .select("concept_name, status, correct_count, total_attempts")
+                        .select("concept_name, status, correct_count, total_attempts, next_review_at")
                         .eq("user_email", user_email)
                         .eq("workspace_id", workspace_id)
                         .execute()
@@ -68,10 +83,11 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
 
 
 def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
-    """Fetches and structures the student's concept_mastery state for adaptive tutoring."""
+    """Fetches and structures the student's concept_mastery and SM-2 due-review state."""
     rows = _ensure_workspace_concepts(user_email, workspace_id)
+    now_utc = datetime.now(timezone.utc)
 
-    weak, moderate, strong, untested = [], [], [], []
+    weak, moderate, strong, untested, due_review = [], [], [], [], []
     total_correct = 0
     total_attempts = 0
 
@@ -84,6 +100,10 @@ def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
         attempts = r.get("total_attempts") or 0
         total_correct += correct
         total_attempts += attempts
+
+        next_rev = _parse_iso_utc(r.get("next_review_at"))
+        if status in ("Moderate", "Strong") and (next_rev is None or next_rev <= now_utc):
+            due_review.append(name)
 
         if status == "Weak":
             weak.append(name)
@@ -104,6 +124,7 @@ def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
         "moderate": moderate[:5],
         "strong": strong[:10],
         "untested": untested[:10],
+        "due_review": due_review[:10],
         "total_concepts": len(rows),
     }
 
@@ -118,6 +139,7 @@ ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
 """
 
     weak_str = ", ".join(profile["weak"]) if profile["weak"] else "None"
+    due_str = ", ".join(profile["due_review"]) if profile["due_review"] else "None"
     mod_str = ", ".join(profile["moderate"]) if profile["moderate"] else "None"
     strong_str = ", ".join(profile["strong"]) if profile["strong"] else "None"
 
@@ -125,19 +147,21 @@ ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
 ADAPTIVE PEDAGOGY PROFILE (LIVE LEARNER STATE):
 - Overall Workspace Accuracy: {profile['overall_accuracy']}%
 - Weak Concepts (Needs Scaffolding): {weak_str}
+- Due for Spaced-Repetition Review: {due_str}
 - Moderate Concepts (Developing): {mod_str}
 - Strong Concepts (Mastered): {strong_str}
 
 ADAPTIVE TEACHING RULES:
 1. If the student's question touches any WEAK concept, switch to SCAFFOLDING MODE for that concept: break it down step-by-step from first principles, use simple analogies grounded in the notes, avoid sudden jargon jumps, and end with a gentle 1-line check-for-understanding question.
-2. If the student's question touches any STRONG concept, switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
-3. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
-4. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context.
+2. If the student's question touches a concept DUE FOR SPACED-REPETITION REVIEW, give a crisp, high-yield explanation and end with a quick active-recall check question to reinforce long-term retention.
+3. If the student's question touches any STRONG concept (not due for decay review), switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
+4. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
+5. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context.
 """
 
 
 def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language: str = "English") -> dict:
-    """Builds a context-aware proactive welcome/study nudge based on workspace files and concept_mastery."""
+    """Builds a context-aware proactive welcome/study nudge based on workspace files, mastery, and SM-2 due dates."""
     try:
         supabase = get_supabase()
         docs_res = (
@@ -176,6 +200,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
+    # Priority 1: Weak concepts -> Remediation Nudge
     if profile["weak"]:
         focus_concept = profile["weak"][0]
         secondary = f" and {profile['weak'][1]}" if len(profile["weak"]) > 1 else ""
@@ -196,6 +221,32 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
+    # Priority 2: SM-2 Due Reviews -> Forgetting-Curve Retention Nudge
+    if profile.get("due_review"):
+        due_first = profile["due_review"][0]
+        due_count = len(profile["due_review"])
+        return {
+            "status": "ready",
+            "mode": "spaced_review",
+            "focus_concept": due_first,
+            "title": f"Spaced Review Due ({due_count} Concept{'s' if due_count > 1 else ''})",
+            "message": f"'{due_first.title()}' is due for active recall today before memory decay sets in. Take a 30-second refresher check to lock it in long-term.",
+            "actions": [
+                {
+                    "id": "quiz_due_review",
+                    "label": f"Review {due_first.title()} Now",
+                    "type": "quiz",
+                },
+                {
+                    "id": "recap_due",
+                    "label": "Quick 3-Bullet Recap",
+                    "type": "prompt",
+                    "prompt": f"Give me a crisp 3-bullet active-recall summary of {due_first} from my notes, then ask me one quick check question.",
+                },
+            ],
+        }
+
+    # Priority 3: Moderate or Untested concepts -> Guided Exploration Nudge
     if profile["moderate"] or profile["untested"]:
         topic_pool = profile["moderate"] + profile["untested"]
         top_topics = topic_pool[:3]
@@ -218,13 +269,14 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
+    # Priority 4: All concepts Strong and up to date -> Mastery Challenge Nudge
     top_strong = profile["strong"][0] if profile["strong"] else workspace_id
     return {
         "status": "ready",
         "mode": "mastery",
         "focus_concept": top_strong,
         "title": f"Mastery Mode ({profile['overall_accuracy']}% Accuracy)",
-        "message": f"You've mastered all tracked concepts in {workspace_id}! Ready for an applied edge-case challenge or a rapid exam cheat sheet?",
+        "message": f"You've mastered all tracked concepts in {workspace_id} and have zero overdue reviews! Ready for an applied edge-case challenge or an exam cheat sheet?",
         "actions": [
             {
                 "id": "mastery_challenge",
@@ -280,7 +332,7 @@ Even though the Grounded Syllabus Context may be written in English, you MUST tr
 {adaptive_block}
 
 BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
-If the student is greeting you, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
+If the student is greeting you, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
 BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
 Answer using ONLY the Grounded Syllabus Context provided. Adapt your explanation depth according to the Adaptive Pedagogy Profile above.

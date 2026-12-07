@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from db_services import get_supabase, get_subject_text, get_embedding
 from llm_router import llm_router
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 router = APIRouter(prefix="/api/quiz", tags=["Quiz"])
 
@@ -28,6 +28,77 @@ class QuizRequest(BaseModel):
     user_id: str
     workspace_id: str
     language: str = "English"
+
+
+def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def _is_concept_due(concept: dict, now_utc: datetime) -> bool:
+    status = concept.get("status") or "Untested"
+    if status == "Untested":
+        return False
+    if status == "Weak":
+        return True
+    next_rev = _parse_iso(concept.get("next_review_at"))
+    return True if next_rev is None else next_rev <= now_utc
+
+
+def _compute_sm2_schedule(concept: dict, is_correct: bool, now_utc: datetime) -> dict:
+    """
+    Adapted SM-2 Forgetting-Curve Scheduler:
+    - Correct recall expands interval (1d -> 6d -> round(interval * ease_factor)) and boosts ease_factor.
+    - Incorrect recall resets consecutive repetitions and schedules same-day active reinforcement.
+    """
+    attempts = (concept.get("total_attempts") or 0) + 1
+    corrects = (concept.get("correct_count") or 0) + (1 if is_correct else 0)
+    reps = concept.get("repetition_count") or 0
+    ease = float(concept.get("ease_factor") or 2.5)
+    prev_interval = concept.get("interval_days") or 0
+
+    if is_correct:
+        reps += 1
+        if reps == 1:
+            interval_days = 1
+        elif reps == 2:
+            interval_days = 6
+        else:
+            interval_days = max(6, round(prev_interval * ease))
+        ease = min(3.0, round(ease + 0.1, 2))
+        next_review_at = now_utc + timedelta(days=interval_days)
+    else:
+        reps = 0
+        interval_days = 0
+        ease = max(1.3, round(ease - 0.2, 2))
+        next_review_at = now_utc + timedelta(hours=4)
+
+    accuracy = corrects / attempts
+    if attempts < 2:
+        status = "Moderate" if is_correct else "Weak"
+    elif accuracy >= 0.8 and reps >= 2:
+        status = "Strong"
+    elif accuracy >= 0.5 and is_correct:
+        status = "Moderate"
+    else:
+        status = "Weak"
+
+    return {
+        "total_attempts": attempts,
+        "correct_count": corrects,
+        "repetition_count": reps,
+        "ease_factor": ease,
+        "interval_days": interval_days,
+        "next_review_at": next_review_at.isoformat(),
+        "status": status,
+        "last_tested_at": now_utc.isoformat(),
+        "updated_at": now_utc.isoformat(),
+    }
 
 
 def _parse_and_validate_mcq(raw_text: str, fallback_concept: str = "") -> dict:
@@ -58,19 +129,27 @@ def _parse_and_validate_mcq(raw_text: str, fallback_concept: str = "") -> dict:
 
 @router.get("/mastery")
 async def get_concept_mastery(user_email: str, workspace_id: str):
-    """Fetches per-concept mastery stats and overall summary for the Learner Dashboard."""
+    """Fetches per-concept mastery stats, SM-2 review due dates, and summary for the Learner Dashboard."""
     try:
         supabase = get_supabase()
+        now_utc = datetime.now(timezone.utc)
         res = (
             supabase.table("concept_mastery")
             .select("*")
             .eq("user_email", user_email)
             .eq("workspace_id", workspace_id)
-            .order("last_tested_at", desc=True, nullsfirst=False)
+            .order("next_review_at", desc=False, nullsfirst=False)
             .execute()
         )
 
         concepts = res.data or []
+        due_count = 0
+        for c in concepts:
+            due = _is_concept_due(c, now_utc)
+            c["is_due"] = due
+            if due:
+                due_count += 1
+
         total_concepts = len(concepts)
         strong_count = sum(1 for c in concepts if c.get("status") == "Strong")
         moderate_count = sum(1 for c in concepts if c.get("status") == "Moderate")
@@ -89,6 +168,7 @@ async def get_concept_mastery(user_email: str, workspace_id: str):
                 "moderate": moderate_count,
                 "weak": weak_count,
                 "untested": untested_count,
+                "due_for_review": due_count,
                 "total_attempts": total_attempts,
                 "total_correct": total_correct,
                 "overall_accuracy": overall_accuracy,
@@ -104,6 +184,7 @@ async def get_concept_mastery(user_email: str, workspace_id: str):
 async def generate_quiz_question(request: QuizRequest):
     try:
         supabase = get_supabase()
+        now_utc = datetime.now(timezone.utc)
 
         # 1. Fetch or Create Active Quiz Session
         session_response = (
@@ -129,7 +210,7 @@ async def generate_quiz_question(request: QuizRequest):
         concepts_tested = session_data.get("concepts_tested", []) or []
         previous_questions = session_data.get("previous_questions", []) or []
 
-        # 2. Fetch existing workspace concepts so questions map directly to Dashboard concepts
+        # 2. Fetch existing workspace concepts ordered by SM-2 priority
         existing_concepts_res = (
             supabase.table("concept_mastery")
             .select("*")
@@ -138,6 +219,11 @@ async def generate_quiz_question(request: QuizRequest):
             .execute()
         )
         existing_concepts = existing_concepts_res.data or []
+        due_names = [
+            c["concept_name"]
+            for c in existing_concepts
+            if _is_concept_due(c, now_utc) and c["concept_name"] not in concepts_tested[-10:]
+        ]
         existing_names = [c["concept_name"] for c in existing_concepts]
 
         # 3. Retrieve Subject Context from Notes
@@ -145,18 +231,22 @@ async def generate_quiz_question(request: QuizRequest):
         if not rag_context:
             raise HTTPException(status_code=400, detail="No study notes found in this workspace to generate a quiz.")
 
-        # 4. Construct Strict JSON Prompt with Priority-Preserving RAG Chunks
-        concept_hint = (
-            f"Choose `concept_tested` from this list of workspace concepts if applicable: {existing_names}. Otherwise provide a concise 2-4 word concept name in English."
-            if existing_names
-            else "Provide a concise 2-4 word concept name in English for `concept_tested`."
-        )
+        # 4. Construct Strict JSON Prompt prioritizing SM-2 due concepts
+        if due_names:
+            concept_hint = (
+                f"Prioritize choosing `concept_tested` from these concepts due for spaced-repetition review: {due_names[:8]}. "
+                f"All workspace concepts: {existing_names}."
+            )
+        elif existing_names:
+            concept_hint = f"Choose `concept_tested` from this list of workspace concepts if applicable: {existing_names}. Otherwise provide a concise 2-4 word concept name in English."
+        else:
+            concept_hint = "Provide a concise 2-4 word concept name in English for `concept_tested`."
 
         system_prompt = f"""You are an expert educational tutor generating a multiple-choice quiz question grounded ONLY in the Grounded Syllabus Context for workspace "{request.workspace_id}".
 
 Constraints:
 1. Generate EXACTLY ONE multiple-choice question testing the source material.
-2. DO NOT test any of these previously tested concepts: {concepts_tested[-15:]}
+2. DO NOT test any of these recently tested concepts unless all concepts are exhausted: {concepts_tested[-10:]}
 3. DO NOT repeat or substantially rephrase any of these previous questions: {previous_questions[-15:]}
 4. Provide exactly 4 options.
 5. {concept_hint}
@@ -179,7 +269,6 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
             json_mode=True,
         )
 
-        # Validate schema BEFORE updating concept_mastery or quiz_sessions (atomic consistency)
         quiz_data = _parse_and_validate_mcq(raw_text)
 
         # 5. Resolve or Create concept_id in concept_mastery
@@ -191,7 +280,7 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
         if matched_concept:
             quiz_data["concept_id"] = matched_concept["id"]
         elif tested_name:
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = now_utc.isoformat()
             inserted = (
                 supabase.table("concept_mastery")
                 .upsert(
@@ -202,6 +291,10 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
                         "status": "Untested",
                         "correct_count": 0,
                         "total_attempts": 0,
+                        "repetition_count": 0,
+                        "ease_factor": 2.5,
+                        "interval_days": 0,
+                        "next_review_at": now_iso,
                         "updated_at": now_iso,
                     },
                     on_conflict="user_email,workspace_id,concept_name",
@@ -235,27 +328,39 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
 async def generate_proactive_question(request: ProactiveQuizRequest):
     try:
         supabase = get_supabase()
+        now_utc = datetime.now(timezone.utc)
 
         concept_res = (
             supabase.table("concept_mastery")
             .select("*")
             .eq("user_email", request.user_email)
             .eq("workspace_id", request.workspace_id)
-            .order("last_tested_at", desc=False, nullsfirst=True)
             .execute()
         )
 
         if not concept_res.data:
             return {"status": "skip", "message": "No concepts extracted yet."}
 
-        priority_rank = {"Weak": 0, "Untested": 1, "Moderate": 2, "Strong": 3}
-        sorted_concepts = sorted(
-            concept_res.data,
-            key=lambda c: priority_rank.get(c.get("status") or "Untested", 1),
-        )
+        # SM-2 Priority Bucket:
+        # 0 = Weak, 1 = Due for Review (Moderate/Strong with next_review_at <= now), 2 = Untested, 3 = Scheduled Future
+        def _sm2_sort_key(c: dict):
+            status = c.get("status") or "Untested"
+            next_rev = _parse_iso(c.get("next_review_at")) or now_utc
+            if status == "Weak":
+                bucket = 0
+            elif status in ("Moderate", "Strong") and next_rev <= now_utc:
+                bucket = 1
+            elif status == "Untested":
+                bucket = 2
+            else:
+                bucket = 3
+            return (bucket, next_rev)
+
+        sorted_concepts = sorted(concept_res.data, key=_sm2_sort_key)
         target_concept = sorted_concepts[0]
         concept_name = target_concept["concept_name"]
         concept_status = target_concept.get("status") or "Untested"
+        is_due_review = _is_concept_due(target_concept, now_utc) and concept_status in ("Moderate", "Strong")
 
         recent_user_turns = [
             msg.get("content", "").strip()
@@ -301,13 +406,14 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
                 {"user_id": request.user_email, "workspace_id": request.workspace_id}
             ).execute()
 
-        difficulty_guidance = (
-            "The student previously struggled with this concept (Weak mastery). Ask a clear, foundational reinforcement question."
-            if concept_status == "Weak"
-            else "The student already shows Strong mastery of this concept. Ask an applied or scenario-based conceptual question."
-            if concept_status == "Strong"
-            else "Ask a clear, moderately challenging conceptual question."
-        )
+        if concept_status == "Weak":
+            difficulty_guidance = "The student previously struggled with this concept (Weak mastery). Ask a clear, foundational reinforcement question."
+        elif is_due_review:
+            difficulty_guidance = "This concept is due for spaced-repetition active recall before memory decays. Ask a crisp retention check question testing core understanding."
+        elif concept_status == "Strong":
+            difficulty_guidance = "The student already shows Strong mastery of this concept. Ask an applied or scenario-based conceptual question."
+        else:
+            difficulty_guidance = "Ask a clear, moderately challenging conceptual question."
 
         system_prompt = f"""You are an expert tutor creating a proactive check-in MCQ grounded ONLY in the Grounded Syllabus Context for workspace "{request.workspace_id}", focusing on '{concept_name}'.
 {difficulty_guidance}
@@ -339,6 +445,7 @@ Return ONLY a raw JSON object matching this exact structure:
         quiz_data = _parse_and_validate_mcq(raw_text, fallback_concept=concept_name)
         quiz_data["status"] = "success"
         quiz_data["concept_id"] = target_concept["id"]
+        quiz_data["is_due_review"] = is_due_review
         return quiz_data
 
     except Exception as e:
@@ -350,35 +457,16 @@ Return ONLY a raw JSON object matching this exact structure:
 async def update_concept_mastery(request: UpdateMasteryRequest):
     try:
         supabase = get_supabase()
+        now_utc = datetime.now(timezone.utc)
 
         res = supabase.table("concept_mastery").select("*").eq("id", request.concept_id).execute()
         if not res.data:
             return {"status": "error", "message": "Concept not found"}
 
         concept = res.data[0]
-        attempts = concept["total_attempts"] + 1
-        corrects = concept["correct_count"] + (1 if request.is_correct else 0)
+        sm2_update = _compute_sm2_schedule(concept, request.is_correct, now_utc)
 
-        accuracy = corrects / attempts
-        if attempts < 2:
-            status = "Moderate" if request.is_correct else "Weak"
-        elif accuracy >= 0.8:
-            status = "Strong"
-        elif accuracy >= 0.5:
-            status = "Moderate"
-        else:
-            status = "Weak"
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        supabase.table("concept_mastery").update(
-            {
-                "total_attempts": attempts,
-                "correct_count": corrects,
-                "status": status,
-                "last_tested_at": now_iso,
-                "updated_at": now_iso,
-            }
-        ).eq("id", request.concept_id).execute()
+        supabase.table("concept_mastery").update(sm2_update).eq("id", request.concept_id).execute()
 
         if request.user_email and request.workspace_id and request.question_text:
             session_res = (
@@ -397,7 +485,12 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
                         {"previous_questions": prev_qs + [request.question_text]}
                     ).eq("id", session_data["id"]).execute()
 
-        return {"status": "success", "new_level": status}
+        return {
+            "status": "success",
+            "new_level": sm2_update["status"],
+            "next_review_at": sm2_update["next_review_at"],
+            "interval_days": sm2_update["interval_days"],
+        }
 
     except Exception as e:
         print(f"Mastery Update Error: {e}")
