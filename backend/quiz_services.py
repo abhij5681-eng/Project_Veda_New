@@ -138,7 +138,6 @@ async def get_concept_mastery(user_email: str, workspace_id: str):
             .select("*")
             .eq("user_email", user_email)
             .eq("workspace_id", workspace_id)
-            .order("next_review_at", desc=False, nullsfirst=False)
             .execute()
         )
 
@@ -149,6 +148,20 @@ async def get_concept_mastery(user_email: str, workspace_id: str):
             c["is_due"] = due
             if due:
                 due_count += 1
+
+        def _dashboard_sort_key(c: dict):
+            status = c.get("status") or "Untested"
+            if status == "Weak":
+                bucket = 0
+            elif c.get("is_due"):
+                bucket = 1
+            elif status == "Untested":
+                bucket = 2
+            else:
+                bucket = 3
+            return (bucket, c.get("next_review_at") or "")
+
+        concepts.sort(key=_dashboard_sort_key)
 
         total_concepts = len(concepts)
         strong_count = sum(1 for c in concepts if c.get("status") == "Strong")

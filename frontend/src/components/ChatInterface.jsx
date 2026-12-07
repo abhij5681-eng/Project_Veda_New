@@ -9,7 +9,8 @@ import {
   fetchProactiveQuestion,
   updateConceptMastery,
   fetchConceptMastery,
-  fetchTtsAudio
+  fetchTtsAudio,
+  createShareLink
 } from '../api';
 import {
   Send,
@@ -34,7 +35,8 @@ import {
   Check,
   BookMarked,
   Clock,
-  Flame
+  Flame,
+  Share2
 } from 'lucide-react';
 
 const AnswerSpoiler = ({ answerText, chatColor, renderInline }) => {
@@ -136,6 +138,9 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [dashboardData, setDashboardData] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
 
+  const [shareCopied, setShareCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
+
   const [workspaceNudge, setWorkspaceNudge] = useState(null);
   const [nudgeDismissed, setNudgeDismissed] = useState(false);
   const [pendingCheckInCard, setPendingCheckInCard] = useState(null);
@@ -230,6 +235,22 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     }
   };
 
+  const handleShareWorkspace = async () => {
+    if (!userEmail || !activeSubject || sharing) return;
+    setSharing(true);
+    try {
+      const data = await createShareLink(userEmail, activeSubject);
+      const shareUrl = `${window.location.origin}/?share=${encodeURIComponent(data.share_token)}`;
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 3000);
+    } catch (err) {
+      alert('Failed to generate share link. Please try again.');
+    } finally {
+      setSharing(false);
+    }
+  };
+
   const clearTimers = () => {
     if (readingBufferRef.current) {
       clearTimeout(readingBufferRef.current);
@@ -260,6 +281,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     setWorkspaceNudge(null);
     setNudgeDismissed(false);
     setPendingCheckInCard(null);
+    setShareCopied(false);
 
     if (activeSubject && userEmail) {
       const targetSubject = activeSubject;
@@ -1078,6 +1100,26 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           <h2 style={{ fontSize: '1.1rem', fontWeight: '600', color: 'var(--text-main)' }}>{activeSubject}</h2>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            onClick={handleShareWorkspace}
+            disabled={sharing}
+            title="Copy read-only study link to share with classmates or evaluators"
+            style={{
+              width: 'auto',
+              background: shareCopied ? 'rgba(16, 185, 129, 0.14)' : 'transparent',
+              border: `1px solid ${shareCopied ? '#10b981' : 'var(--border)'}`,
+              color: shareCopied ? '#10b981' : 'var(--text-main)',
+              padding: '0.5rem',
+              borderRadius: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              cursor: 'pointer'
+            }}
+          >
+            {shareCopied ? <Check size={15} /> : <Share2 size={15} />}
+            {!isMobile && (shareCopied ? 'Link Copied' : 'Share')}
+          </button>
           <button
             onClick={() => setSnoozeCheckIns((prev) => !prev)}
             title={snoozeCheckIns ? 'Proactive check-ins paused (click to resume)' : 'Pause proactive check-ins for this session'}

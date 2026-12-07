@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from dotenv import load_dotenv
@@ -108,6 +109,18 @@ class PreferencesReq(BaseModel):
 class TtsReq(BaseModel):
     text: str
     language: str = "English"
+
+
+class ShareWorkspaceReq(BaseModel):
+    user_email: str
+    subject: str
+
+
+class SharedChatReq(BaseModel):
+    share_token: str
+    question: str
+    language: str = "English"
+    history: Optional[list] = []
 
 
 TTS_VOICE_MAP = {
@@ -274,9 +287,110 @@ def remove_workspace(subject: str, user_email: str):
         supabase.table("concept_mastery").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
         supabase.table("quiz_sessions").delete().eq("user_id", user_email).eq("workspace_id", subject).execute()
         supabase.table("document_jobs").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
+        supabase.table("shared_workspaces").delete().eq("owner_email", user_email).eq("workspace_id", subject).execute()
     except Exception as e:
         print(f"Warning: Secondary workspace cleanup error: {e}")
     return {"status": "workspace deleted"}
+
+
+# --- SHAREABLE WORKSPACE ENDPOINTS ---
+@app.post("/api/share/create")
+def create_share_link(req: ShareWorkspaceReq):
+    """Generates or returns an existing read-only share token for a workspace."""
+    supabase = get_supabase()
+    existing = (
+        supabase.table("shared_workspaces")
+        .select("share_token")
+        .eq("owner_email", req.user_email)
+        .eq("workspace_id", req.subject)
+        .eq("is_active", True)
+        .execute()
+    )
+    if existing.data:
+        return {"share_token": existing.data[0]["share_token"], "workspace_id": req.subject}
+
+    token = secrets.token_urlsafe(12)
+    supabase.table("shared_workspaces").upsert(
+        {
+            "share_token": token,
+            "owner_email": req.user_email,
+            "workspace_id": req.subject,
+            "is_active": True,
+        },
+        on_conflict="owner_email,workspace_id",
+    ).execute()
+    return {"share_token": token, "workspace_id": req.subject}
+
+
+@app.get("/api/share/{share_token}")
+def get_shared_workspace(share_token: str):
+    """Fetches public read-only metadata, indexed file list, and concepts for a shared workspace."""
+    supabase = get_supabase()
+    share_res = (
+        supabase.table("shared_workspaces")
+        .select("owner_email, workspace_id, is_active")
+        .eq("share_token", share_token)
+        .eq("is_active", True)
+        .execute()
+    )
+    if not share_res.data:
+        raise HTTPException(status_code=404, detail="Shared workspace not found or link expired.")
+
+    meta = share_res.data[0]
+    owner_email = meta["owner_email"]
+    workspace_id = meta["workspace_id"]
+
+    docs_res = (
+        supabase.table("veda_documents")
+        .select("source")
+        .eq("user_email", owner_email)
+        .eq("subject", workspace_id)
+        .execute()
+    )
+    files = sorted({row["source"] for row in (docs_res.data or []) if row.get("source")})
+
+    concepts_res = (
+        supabase.table("concept_mastery")
+        .select("concept_name")
+        .eq("user_email", owner_email)
+        .eq("workspace_id", workspace_id)
+        .execute()
+    )
+    concepts = [row["concept_name"] for row in (concepts_res.data or []) if row.get("concept_name")]
+
+    return {
+        "share_token": share_token,
+        "workspace_id": workspace_id,
+        "owner_label": owner_email.split("@")[0],
+        "files": files,
+        "concepts": concepts,
+    }
+
+
+@app.post("/api/share/chat/stream")
+async def shared_chat_stream(req: SharedChatReq, request: Request):
+    """Streams RAG responses against a shared workspace without altering the owner's chat history or mastery."""
+    supabase = get_supabase()
+    share_res = (
+        supabase.table("shared_workspaces")
+        .select("owner_email, workspace_id")
+        .eq("share_token", req.share_token)
+        .eq("is_active", True)
+        .execute()
+    )
+    if not share_res.data:
+        raise HTTPException(status_code=404, detail="Shared workspace not found.")
+
+    owner_email = share_res.data[0]["owner_email"]
+    workspace_id = share_res.data[0]["workspace_id"]
+
+    async def event_generator():
+        for chunk in ask_veda_stream(owner_email, req.question, workspace_id, req.history or [], req.language):
+            if await request.is_disconnected():
+                break
+            yield chunk
+
+    return StreamingResponse(event_generator(), media_type="text/plain")
 
 
 @app.post("/api/upload", status_code=202)

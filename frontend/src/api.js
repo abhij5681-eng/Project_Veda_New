@@ -269,3 +269,36 @@ export const fetchTtsAudio = async (text, language = "English") => {
   const blob = await response.blob();
   return URL.createObjectURL(blob);
 };
+
+export async function createShareLink(userEmail, subject) {
+  const res = await fetch(`${API_BASE}/share/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_email: userEmail, subject }),
+  });
+  if (!res.ok) throw new Error("Failed to create share link");
+  return res.json();
+}
+
+export async function fetchSharedWorkspace(shareToken) {
+  const res = await fetch(`${API_BASE}/share/${encodeURIComponent(shareToken)}`);
+  if (!res.ok) throw new Error("Shared workspace not found");
+  return res.json();
+}
+
+export async function streamSharedChat(shareToken, question, history, onChunk, language = "English") {
+  const response = await fetch(`${API_BASE}/share/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ share_token: shareToken, question, history, language }),
+  });
+  if (!response.ok) throw new Error("Failed to query shared workspace");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    onChunk(decoder.decode(value, { stream: true }));
+  }
+}

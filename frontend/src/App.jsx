@@ -3,6 +3,7 @@ import Auth from './components/Auth';
 import Sidebar from './components/Sidebar';
 import ChatInterface from './components/ChatInterface';
 import Settings from './components/Settings';
+import SharedWorkspaceView from './components/SharedWorkspaceView';
 import { getInventory, getUserPreferences, updateUserPreferences } from './api';
 import SessionGuardian from './components/SessionGuardian';
 
@@ -19,6 +20,11 @@ const getSavedPref = (email, key, fallback) => {
 };
 
 export default function App() {
+  const [shareToken, setShareToken] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('share') || null;
+  });
+
   const initialUser = localStorage.getItem('veda_user') || null;
   const [userEmail, setUserEmail] = useState(initialUser); 
   const [inventory, setInventory] = useState({});
@@ -160,6 +166,21 @@ export default function App() {
       console.error("Failed to save language preference", error);
     }
   };
+
+  const handleExitShare = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('share');
+    window.history.replaceState({}, '', url.toString());
+    setShareToken(null);
+  };
+
+  if (shareToken) {
+    return (
+      <div className={theme === 'light' ? 'light-mode' : ''} style={{ backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)', minHeight: '100vh' }}>
+        <SharedWorkspaceView shareToken={shareToken} onExitShare={handleExitShare} />
+      </div>
+    );
+  }
   
   if (!userEmail) {
     return (
