@@ -15,6 +15,23 @@ def _parse_iso_utc(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _get_user_display_name(user_email: str) -> str:
+    """Fetches the learner's chosen display name from user_preferences if set."""
+    try:
+        supabase = get_supabase()
+        res = (
+            supabase.table("user_preferences")
+            .select("display_name")
+            .eq("email", user_email)
+            .execute()
+        )
+        if res.data and res.data[0].get("display_name"):
+            return str(res.data[0]["display_name"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def generate_with_failover_stream(prompt: str, task_type: str = "study_tool"):
     """Streams adaptive study tools/quizzes through the 3-tier LLM router."""
     for chunk in llm_router.stream_text(
@@ -177,11 +194,14 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
         print(f"Nudge document check error: {e}")
         sources = []
 
+    display_name = _get_user_display_name(user_email)
+    greeting_prefix = f"Welcome back, {display_name}! " if display_name else ""
+
     if not sources:
         return {
             "status": "empty",
             "mode": "onboarding",
-            "title": f"Welcome to {workspace_id}",
+            "title": f"Welcome to {workspace_id}" + (f", {display_name}" if display_name else ""),
             "message": "Upload your lecture notes, slides, or diagrams in the sidebar so I can map your concepts and build a personalized study plan.",
             "actions": [],
         }
@@ -193,7 +213,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "status": "ready",
             "mode": "exploration",
             "title": f"Notes Ready in {workspace_id}",
-            "message": f"I've indexed {len(sources)} file(s) in {workspace_id}. Ask any question below, generate an adaptive study guide, or take a quick baseline quiz.",
+            "message": f"{greeting_prefix}I've indexed {len(sources)} file(s) in {workspace_id}. Ask any question below, generate an adaptive study guide, or take a quick baseline quiz.",
             "actions": [
                 {"id": "diagnostic_quiz", "label": "Quick Baseline Check", "type": "quiz"},
                 {"id": "study_guide", "label": "Generate Study Guide", "type": "study_guide"},
@@ -209,7 +229,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "mode": "remediation",
             "focus_concept": focus_concept,
             "title": f"Priority Focus: {focus_concept.title()}",
-            "message": f"You're at {profile['overall_accuracy']}% overall accuracy in {workspace_id}. Let's strengthen {focus_concept}{secondary} with a quick step-by-step breakdown or targeted practice check.",
+            "message": f"{greeting_prefix}You're at {profile['overall_accuracy']}% overall accuracy in {workspace_id}. Let's strengthen {focus_concept}{secondary} with a quick step-by-step breakdown or targeted practice check.",
             "actions": [
                 {
                     "id": "scaffold_weak",
@@ -230,7 +250,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "mode": "spaced_review",
             "focus_concept": due_first,
             "title": f"Spaced Review Due ({due_count} Concept{'s' if due_count > 1 else ''})",
-            "message": f"'{due_first.title()}' is due for active recall today before memory decay sets in. Take a 30-second refresher check to lock it in long-term.",
+            "message": f"{greeting_prefix}'{due_first.title()}' is due for active recall today before memory decay sets in. Take a 30-second refresher check to lock it in long-term.",
             "actions": [
                 {
                     "id": "quiz_due_review",
@@ -257,7 +277,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "mode": "exploration",
             "focus_concept": first_topic,
             "title": "Ready to Study Your Notes",
-            "message": f"I've indexed {len(sources)} file(s) covering {topics_preview}. Would you like a guided walkthrough of {first_topic.title()} or a quick baseline check?",
+            "message": f"{greeting_prefix}I've indexed {len(sources)} file(s) covering {topics_preview}. Would you like a guided walkthrough of {first_topic.title()} or a quick baseline check?",
             "actions": [
                 {
                     "id": "walkthrough_first",
@@ -276,7 +296,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
         "mode": "mastery",
         "focus_concept": top_strong,
         "title": f"Mastery Mode ({profile['overall_accuracy']}% Accuracy)",
-        "message": f"You've mastered all tracked concepts in {workspace_id} and have zero overdue reviews! Ready for an applied edge-case challenge or an exam cheat sheet?",
+        "message": f"{greeting_prefix}You've mastered all tracked concepts in {workspace_id} and have zero overdue reviews! Ready for an applied edge-case challenge or an exam cheat sheet?",
         "actions": [
             {
                 "id": "mastery_challenge",
@@ -289,7 +309,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
     }
 
 
-def ask_veda_stream(user_email, question, subject_name, chat_history, language="English"):
+def ask_veda_stream(user_email, question, subject_name, chat_history, language="English", is_guest: bool = False):
     """Main RAG chat stream enriched with live student concept_mastery adaptation and 3-tier failover."""
     supabase = get_supabase()
     query_embedding = get_embedding(question)
@@ -319,11 +339,18 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
         if msg.get("content")
     ]
 
+    display_name = "" if is_guest else _get_user_display_name(user_email)
+    learner_identity_line = (
+        f"LEARNER NAME: Address the student naturally as '{display_name}' when greeting or encouraging them (do not overuse their name in every sentence).\n"
+        if display_name
+        else ""
+    )
+
     mastery_profile = get_learner_mastery_profile(user_email, subject_name)
     adaptive_block = _build_adaptive_pedagogy_block(mastery_profile)
 
     system_prompt = f"""You are Veda, an experienced, warm, and adaptive human-like AI tutor for the subject workspace "{subject_name}".
-
+{learner_identity_line}
 STRICT MULTILINGUAL DIRECTIVE:
 You MUST speak, think, and respond completely in {language}.
 Under NO circumstances are you allowed to tell the student to "stick to English."

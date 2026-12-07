@@ -104,6 +104,7 @@ class PreferencesReq(BaseModel):
     email: str
     chat_color: str
     language: str
+    display_name: Optional[str] = ""
 
 
 class TtsReq(BaseModel):
@@ -254,14 +255,16 @@ def verify_otp(req: VerifyOtpReq):
 @app.post("/api/user/preferences")
 def update_preferences(req: PreferencesReq):
     supabase = get_supabase()
+    clean_name = (req.display_name or "").strip()[:60]
     supabase.table("user_preferences").upsert(
         {
             "email": req.email,
             "chat_color": req.chat_color,
             "language": req.language,
+            "display_name": clean_name,
         }
     ).execute()
-    return {"status": "success"}
+    return {"status": "success", "display_name": clean_name}
 
 
 @app.get("/api/user/preferences/{email}")
@@ -270,7 +273,7 @@ def get_preferences(email: str):
     res = supabase.table("user_preferences").select("*").eq("email", email).execute()
     if res.data:
         return res.data[0]
-    return {"chat_color": "#6366f1", "language": "English"}
+    return {"chat_color": "#6366f1", "language": "English", "display_name": ""}
 
 
 # --- WORKSPACE & ASYNC INGESTION ENDPOINTS ---
@@ -340,6 +343,15 @@ def get_shared_workspace(share_token: str):
     owner_email = meta["owner_email"]
     workspace_id = meta["workspace_id"]
 
+    pref_res = (
+        supabase.table("user_preferences")
+        .select("display_name")
+        .eq("email", owner_email)
+        .execute()
+    )
+    custom_name = (pref_res.data[0].get("display_name") or "").strip() if pref_res.data else ""
+    owner_label = custom_name if custom_name else owner_email.split("@")[0]
+
     docs_res = (
         supabase.table("veda_documents")
         .select("source")
@@ -361,7 +373,7 @@ def get_shared_workspace(share_token: str):
     return {
         "share_token": share_token,
         "workspace_id": workspace_id,
-        "owner_label": owner_email.split("@")[0],
+        "owner_label": owner_label,
         "files": files,
         "concepts": concepts,
     }
@@ -385,7 +397,14 @@ async def shared_chat_stream(req: SharedChatReq, request: Request):
     workspace_id = share_res.data[0]["workspace_id"]
 
     async def event_generator():
-        for chunk in ask_veda_stream(owner_email, req.question, workspace_id, req.history or [], req.language):
+        for chunk in ask_veda_stream(
+            owner_email,
+            req.question,
+            workspace_id,
+            req.history or [],
+            req.language,
+            is_guest=True,
+        ):
             if await request.is_disconnected():
                 break
             yield chunk

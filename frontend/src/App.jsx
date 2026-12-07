@@ -11,12 +11,14 @@ const DEFAULT_PREFS = {
   theme: 'dark',
   chatColor: '#3b82f6',
   workspaceColor: '#10b981',
-  language: 'English'
+  language: 'English',
+  displayName: ''
 };
 
 const getSavedPref = (email, key, fallback) => {
   if (!email) return fallback;
-  return localStorage.getItem(`veda_${email}_${key}`) || fallback;
+  const val = localStorage.getItem(`veda_${email}_${key}`);
+  return val !== null ? val : fallback;
 };
 
 export default function App() {
@@ -38,6 +40,7 @@ export default function App() {
   const [chatColor, setChatColor] = useState(() => getSavedPref(initialUser, 'chat_color', DEFAULT_PREFS.chatColor));
   const [workspaceColor, setWorkspaceColor] = useState(() => getSavedPref(initialUser, 'workspace_color', DEFAULT_PREFS.workspaceColor));
   const [language, setLanguage] = useState(() => getSavedPref(initialUser, 'language', DEFAULT_PREFS.language));
+  const [displayName, setDisplayName] = useState(() => getSavedPref(initialUser, 'display_name', DEFAULT_PREFS.displayName));
 
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth < 768);
@@ -52,6 +55,7 @@ export default function App() {
       setChatColor(getSavedPref(userEmail, 'chat_color', DEFAULT_PREFS.chatColor));
       setWorkspaceColor(getSavedPref(userEmail, 'workspace_color', DEFAULT_PREFS.workspaceColor));
       setLanguage(getSavedPref(userEmail, 'language', DEFAULT_PREFS.language));
+      setDisplayName(getSavedPref(userEmail, 'display_name', DEFAULT_PREFS.displayName));
 
       refreshInventory();
       loadCloudPreferences(userEmail);
@@ -61,6 +65,7 @@ export default function App() {
       setChatColor(DEFAULT_PREFS.chatColor);
       setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
       setLanguage(DEFAULT_PREFS.language);
+      setDisplayName(DEFAULT_PREFS.displayName);
     }
   }, [userEmail]);
   
@@ -73,6 +78,7 @@ export default function App() {
     setChatColor(DEFAULT_PREFS.chatColor);
     setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
     setLanguage(DEFAULT_PREFS.language);
+    setDisplayName(DEFAULT_PREFS.displayName);
     localStorage.removeItem('veda_user');
     localStorage.removeItem('veda_theme');
   };
@@ -89,16 +95,19 @@ export default function App() {
       const resolvedChatColor = prefs?.chat_color || DEFAULT_PREFS.chatColor;
       const resolvedWorkspaceColor = prefs?.workspace_color || DEFAULT_PREFS.workspaceColor;
       const resolvedLanguage = prefs?.language || DEFAULT_PREFS.language;
+      const resolvedDisplayName = prefs?.display_name || DEFAULT_PREFS.displayName;
 
       setTheme(resolvedTheme);
       setChatColor(resolvedChatColor);
       setWorkspaceColor(resolvedWorkspaceColor);
       setLanguage(resolvedLanguage);
+      setDisplayName(resolvedDisplayName);
 
       localStorage.setItem(`veda_${email}_theme`, resolvedTheme);
       localStorage.setItem(`veda_${email}_chat_color`, resolvedChatColor);
       localStorage.setItem(`veda_${email}_workspace_color`, resolvedWorkspaceColor);
       localStorage.setItem(`veda_${email}_language`, resolvedLanguage);
+      localStorage.setItem(`veda_${email}_display_name`, resolvedDisplayName);
     } catch (error) {
       console.error("Failed to load cloud preferences", error);
     }
@@ -127,7 +136,7 @@ export default function App() {
       localStorage.setItem(`veda_${userEmail}_theme`, newTheme);
     }
     try {
-      await updateUserPreferences(userEmail, { chat_color: chatColor, language, theme: newTheme, workspace_color: workspaceColor });
+      await updateUserPreferences(userEmail, { chat_color: chatColor, language, theme: newTheme, workspace_color: workspaceColor, display_name: displayName });
     } catch (e) {}
   };
 
@@ -137,7 +146,7 @@ export default function App() {
       localStorage.setItem(`veda_${userEmail}_chat_color`, color);
     }
     try {
-      await updateUserPreferences(userEmail, { chat_color: color, language, theme, workspace_color: workspaceColor });
+      await updateUserPreferences(userEmail, { chat_color: color, language, theme, workspace_color: workspaceColor, display_name: displayName });
     } catch (error) {
       console.error("Failed to save color preference", error);
     }
@@ -149,7 +158,7 @@ export default function App() {
       localStorage.setItem(`veda_${userEmail}_workspace_color`, color);
     }
     try {
-      await updateUserPreferences(userEmail, { chat_color: chatColor, language, theme, workspace_color: color });
+      await updateUserPreferences(userEmail, { chat_color: chatColor, language, theme, workspace_color: color, display_name: displayName });
     } catch (error) {
       console.error(error);
     }
@@ -161,10 +170,25 @@ export default function App() {
       localStorage.setItem(`veda_${userEmail}_language`, newLang);
     }
     try {
-      await updateUserPreferences(userEmail, { chat_color: chatColor, language: newLang, theme, workspace_color: workspaceColor });
+      await updateUserPreferences(userEmail, { chat_color: chatColor, language: newLang, theme, workspace_color: workspaceColor, display_name: displayName });
     } catch (error) {
       console.error("Failed to save language preference", error);
     }
+  };
+
+  const handleDisplayNameChange = async (newName) => {
+    const cleaned = (newName || '').trim().slice(0, 60);
+    setDisplayName(cleaned);
+    if (userEmail) {
+      localStorage.setItem(`veda_${userEmail}_display_name`, cleaned);
+    }
+    await updateUserPreferences(userEmail, {
+      chat_color: chatColor,
+      language,
+      theme,
+      workspace_color: workspaceColor,
+      display_name: cleaned
+    });
   };
 
   const handleExitShare = () => {
@@ -211,6 +235,7 @@ export default function App() {
       }}>
         <Sidebar 
           userEmail={userEmail}
+          displayName={displayName}
           inventory={inventory}
           activeSubject={activeSubject}
           setActiveSubject={(sub) => { 
@@ -230,6 +255,9 @@ export default function App() {
       <div style={{ flex: 1, height: '100%', minHeight: 0, width: isMobile ? '100%' : 'calc(100% - 280px)', display: 'flex', flexDirection: 'column' }}>
         {currentView === 'settings' ? (
           <Settings 
+            userEmail={userEmail}
+            displayName={displayName}
+            onDisplayNameChange={handleDisplayNameChange}
             theme={theme} toggleTheme={toggleTheme}
             chatColor={chatColor} onChatColorChange={handleChatColorChange}
             workspaceColor={workspaceColor} onWorkspaceColorChange={handleWorkspaceColorChange}

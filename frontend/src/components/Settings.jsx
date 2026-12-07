@@ -1,5 +1,5 @@
-import React from 'react';
-import { Sun, Moon, ArrowLeft, PaintBucket, Layout, Globe, RotateCcw, BookOpen } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Sun, Moon, ArrowLeft, PaintBucket, Layout, Globe, RotateCcw, BookOpen, User, Check } from 'lucide-react';
 
 const PREMIUM_COLORS = [
   '#3b82f6', '#0ea5e9', '#06b6d4', '#14b8a6', 
@@ -30,6 +30,9 @@ const SUPPORTED_LANGUAGES = [
 ];
 
 export default function Settings({
+  userEmail,
+  displayName,
+  onDisplayNameChange,
   theme,
   toggleTheme,
   chatColor,
@@ -41,6 +44,29 @@ export default function Settings({
   onBack,
   isMobile
 }) {
+  const [nameInput, setNameInput] = useState(displayName || '');
+  const [savingName, setSavingName] = useState(false);
+  const [savedNameBadge, setSavedNameBadge] = useState(false);
+
+  useEffect(() => {
+    setNameInput(displayName || '');
+  }, [displayName]);
+
+  const handleSaveDisplayName = async (e) => {
+    e.preventDefault();
+    if (savingName) return;
+    setSavingName(true);
+    try {
+      await onDisplayNameChange(nameInput);
+      setSavedNameBadge(true);
+      setTimeout(() => setSavedNameBadge(false), 2500);
+    } catch (err) {
+      alert('Failed to save display name. Please check your connection.');
+    } finally {
+      setSavingName(false);
+    }
+  };
+
   const handleResetDefaults = () => {
     if (theme !== 'dark') toggleTheme();
     onChatColorChange('#3b82f6');
@@ -82,6 +108,67 @@ export default function Settings({
       {/* Settings Content */}
       <div style={{ padding: isMobile ? '1.5rem 1rem' : '2.5rem 3rem', maxWidth: '800px', margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: '2.25rem' }}>
         
+        {/* Profile & Display Name Section */}
+        <section>
+          <h3 style={{ fontSize: '1.05rem', color: 'var(--text-main)', marginBottom: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <User size={18} color={chatColor} /> Profile & Nickname
+          </h3>
+          <form onSubmit={handleSaveDisplayName} style={{ background: 'var(--bg-panel)', padding: '1.5rem', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div>
+              <p style={{ color: 'var(--text-main)', fontWeight: '600', fontSize: '0.95rem', margin: '0 0 0.25rem 0' }}>
+                What should Veda call you?
+              </p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: 0 }}>
+                Shown in your sidebar, personalized study greetings, and shared workspace links instead of your email address.
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '0.75rem', alignItems: isMobile ? 'stretch' : 'center' }}>
+              <input
+                type="text"
+                placeholder="Enter your name or nickname (e.g., Abhijith)"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                maxLength={60}
+                style={{
+                  flex: 1,
+                  padding: '0.7rem 0.95rem',
+                  backgroundColor: 'var(--bg-dark)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-main)',
+                  fontSize: '0.95rem',
+                  borderRadius: '8px'
+                }}
+              />
+              <button
+                type="submit"
+                disabled={savingName || nameInput.trim() === (displayName || '')}
+                className="btn-primary"
+                style={{
+                  width: isMobile ? '100%' : 'auto',
+                  padding: '0.7rem 1.35rem',
+                  backgroundColor: savedNameBadge ? '#10b981' : chatColor,
+                  borderColor: savedNameBadge ? '#10b981' : chatColor,
+                  color: '#ffffff',
+                  fontSize: '0.9rem',
+                  fontWeight: '600',
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              >
+                {savedNameBadge ? <><Check size={16} /> Saved</> : savingName ? 'Saving...' : 'Save Name'}
+              </button>
+            </div>
+
+            {userEmail && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                Signed in as <span style={{ color: 'var(--text-main)', fontWeight: '500' }}>{userEmail}</span>
+              </div>
+            )}
+          </form>
+        </section>
+
         {/* Appearance Section */}
         <section>
           <h3 style={{ fontSize: '1.05rem', color: 'var(--text-main)', marginBottom: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
