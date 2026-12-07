@@ -1,0 +1,102 @@
+import time
+from datetime import datetime, timezone
+from db_services import (
+    get_supabase,
+    process_raw_text,
+    get_embedding,
+    upload_to_supabase_storage,
+)
+from document_parser import extract_text_from_upload
+from ai_services import extract_concepts
+
+
+def _update_job(job_id: str, **fields) -> None:
+    supabase = get_supabase()
+    fields["updated_at"] = datetime.now(timezone.utc).isoformat()
+    supabase.table("document_jobs").update(fields).eq("id", job_id).execute()
+
+
+def run_background_ingestion(
+    job_id: str,
+    user_email: str,
+    subject: str,
+    filename: str,
+    content_type: str,
+    file_bytes: bytes,
+) -> None:
+    """Executes text extraction, chunk embedding, vector batch upsert, and concept mapping asynchronously."""
+    supabase = get_supabase()
+    try:
+        _update_job(job_id, status="processing", processed_chunks=0, error_message=None)
+
+        # 1. Store original file in Supabase Storage
+        upload_to_supabase_storage(user_email, subject, filename, file_bytes)
+
+        # 2. Extract text (PDF, DOCX, PPTX, MD, TXT, or multimodal diagram)
+        extracted_text = extract_text_from_upload(
+            file_bytes=file_bytes,
+            filename=filename,
+            content_type=content_type,
+        )
+        if not extracted_text or not extracted_text.strip():
+            raise ValueError(f"No readable text could be extracted from '{filename}'.")
+
+        chunks = process_raw_text(extracted_text)
+        total = len(chunks)
+        _update_job(job_id, total_chunks=total)
+
+        # 3. Clean stale chunks if re-uploading an updated version of the same file
+        supabase.table("veda_documents").delete() \
+            .eq("user_email", user_email) \
+            .eq("subject", subject) \
+            .eq("source", filename) \
+            .execute()
+
+        # 4. Embed and batch-insert chunks (10 per batch) with gentle pacing to protect API RPM
+        batch = []
+        for idx, chunk in enumerate(chunks, start=1):
+            embedding = get_embedding(chunk)
+            batch.append({
+                "user_email": user_email,
+                "subject": subject,
+                "source": filename,
+                "content": chunk,
+                "embedding": embedding,
+            })
+
+            if len(batch) >= 10 or idx == total:
+                supabase.table("veda_documents").insert(batch).execute()
+                batch.clear()
+                _update_job(job_id, processed_chunks=idx)
+                time.sleep(0.15)  # Smooth burst protection for large textbooks
+
+        # 5. Extract & upsert syllabus concepts into concept_mastery
+        full_text = "\n".join(chunks)[:30000]
+        concepts = extract_concepts(full_text)
+        if concepts:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            concept_rows = [
+                {
+                    "user_email": user_email,
+                    "workspace_id": subject,
+                    "concept_name": str(c).strip(),
+                    "status": "Untested",
+                    "correct_count": 0,
+                    "total_attempts": 0,
+                    "updated_at": now_iso,
+                }
+                for c in concepts
+                if str(c).strip()
+            ]
+            if concept_rows:
+                supabase.table("concept_mastery").upsert(
+                    concept_rows,
+                    on_conflict="user_email,workspace_id,concept_name",
+                    ignore_duplicates=True,
+                ).execute()
+
+        _update_job(job_id, status="completed", processed_chunks=total)
+
+    except Exception as exc:
+        print(f"[IngestionWorker] Job {job_id} failed for {filename}: {exc}")
+        _update_job(job_id, status="failed", error_message=str(exc)[:300])

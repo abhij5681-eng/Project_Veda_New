@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { uploadFile, deleteFile, deleteWorkspace } from '../api';
 import {
   BookOpen,
@@ -11,10 +11,13 @@ import {
   Presentation,
   X,
   Settings,
-  FolderOpen
+  FolderOpen,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://project-veda-new.onrender.com';
 
 export default function Sidebar({
   userEmail,
@@ -34,12 +37,77 @@ export default function Sidebar({
   const [hiddenFiles, setHiddenFiles] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
   const [hoveredSubject, setHoveredSubject] = useState(null);
+  const [ingestionJobs, setIngestionJobs] = useState([]);
   const fileInputRef = useRef(null);
+  const hadActiveJobsRef = useRef(false);
 
   const subjects = Object.keys(inventory || {});
-  const activeFiles = activeSubject && inventory && inventory[activeSubject]
+  const indexedFiles = activeSubject && inventory && inventory[activeSubject]
     ? inventory[activeSubject].filter((file) => !hiddenFiles.includes(file))
     : [];
+
+  // Map jobs by filename for quick status lookup
+  const jobMap = {};
+  for (const job of ingestionJobs) {
+    if (!hiddenFiles.includes(job.filename)) {
+      jobMap[job.filename] = job;
+    }
+  }
+
+  // Merge indexed files + in-flight/failed jobs so newly queued files appear immediately
+  const combinedFileNames = Array.from(
+    new Set([
+      ...indexedFiles,
+      ...ingestionJobs
+        .filter((j) => j.status !== 'completed' && !hiddenFiles.includes(j.filename))
+        .map((j) => j.filename)
+    ])
+  );
+
+  const hasActiveJobs = ingestionJobs.some(
+    (j) => j.status === 'queued' || j.status === 'processing'
+  );
+
+  const fetchJobStatuses = useCallback(async () => {
+    if (!userEmail || !activeSubject) {
+      setIngestionJobs([]);
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        user_email: userEmail,
+        subject: activeSubject
+      });
+      const res = await fetch(`${API_BASE_URL}/api/upload/status?${params.toString()}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const jobs = data.jobs || [];
+      setIngestionJobs(jobs);
+
+      const stillActive = jobs.some((j) => j.status === 'queued' || j.status === 'processing');
+      if (hadActiveJobsRef.current && !stillActive) {
+        await refreshInventory();
+        setUploadStatus('✨ Study materials indexed & ready!');
+        setTimeout(() => setUploadStatus(''), 3500);
+      }
+      hadActiveJobsRef.current = stillActive;
+    } catch (err) {
+      console.error('Upload status poll error:', err);
+    }
+  }, [userEmail, activeSubject, refreshInventory]);
+
+  // Fetch statuses on workspace switch
+  useEffect(() => {
+    hadActiveJobsRef.current = false;
+    fetchJobStatuses();
+  }, [fetchJobStatuses]);
+
+  // Poll every 2.5s only while background jobs are queued or processing
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const interval = setInterval(fetchJobStatuses, 2500);
+    return () => clearInterval(interval);
+  }, [hasActiveJobs, fetchJobStatuses]);
 
   const handleCreateWorkspace = () => {
     if (newSubject.trim()) {
@@ -73,27 +141,22 @@ export default function Sidebar({
       return;
     }
 
-    const hasImages = filesArray.some((f) => /\.(png|jpe?g|webp)$/i.test(f.name));
     setUploading(true);
-    setUploadStatus(
-      hasImages
-        ? `👁️ Analyzing visual notes & indexing ${filesArray.length} file(s)...`
-        : `🔮 Indexing ${filesArray.length} study file(s)...`
-    );
+    setUploadStatus(`📤 Queuing ${filesArray.length} file(s) for background indexing...`);
 
     try {
       for (const file of filesArray) {
         await uploadFile(userEmail, activeSubject, file);
         setHiddenFiles((prev) => prev.filter((f) => f !== file.name));
       }
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      await refreshInventory();
-      setUploadStatus('✨ Study materials indexed!');
+      hadActiveJobsRef.current = true;
+      await fetchJobStatuses();
+      setUploadStatus('⚙️ Indexing in background...');
     } catch (err) {
-      setUploadStatus(`❌ ${err.message || 'Failed to upload some files.'}`);
+      setUploadStatus(`❌ ${err.message || 'Failed to queue files.'}`);
+      setTimeout(() => setUploadStatus(''), 4000);
     } finally {
       setUploading(false);
-      setTimeout(() => setUploadStatus(''), 3500);
     }
   };
 
@@ -122,9 +185,10 @@ export default function Sidebar({
   const handleDeleteFile = async (filename) => {
     if (window.confirm(`Are you sure you want to remove "${filename}" from Veda's memory?`)) {
       setHiddenFiles((prev) => [...prev, filename]);
+      setIngestionJobs((prev) => prev.filter((j) => j.filename !== filename));
       try {
         await deleteFile(userEmail, activeSubject, filename);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await new Promise((resolve) => setTimeout(resolve, 400));
         await refreshInventory();
       } catch (err) {
         alert('Failed to delete the file.');
@@ -138,7 +202,10 @@ export default function Sidebar({
     if (window.confirm(`Are you sure you want to delete the entire "${subjectToDelete}" workspace?`)) {
       try {
         await deleteWorkspace(userEmail, subjectToDelete);
-        if (activeSubject === subjectToDelete) setActiveSubject(null);
+        if (activeSubject === subjectToDelete) {
+          setActiveSubject(null);
+          setIngestionJobs([]);
+        }
         await new Promise((resolve) => setTimeout(resolve, 300));
         await refreshInventory();
       } catch (err) {
@@ -377,43 +444,96 @@ export default function Sidebar({
               Knowledge Base
             </p>
             <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-              {activeFiles.length} file{activeFiles.length === 1 ? '' : 's'}
+              {indexedFiles.length} file{indexedFiles.length === 1 ? '' : 's'}
             </span>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginBottom: '0.9rem', maxHeight: '130px', overflowY: 'auto' }}>
-            {activeFiles.length === 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginBottom: '0.9rem', maxHeight: '150px', overflowY: 'auto' }}>
+            {combinedFileNames.length === 0 && (
               <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>No study files uploaded yet.</span>
             )}
-            {activeFiles.map((file) => (
-              <div
-                key={file}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  background: 'var(--bg-panel)',
-                  padding: '0.45rem 0.65rem',
-                  borderRadius: '6px',
-                  fontSize: '0.78rem',
-                  border: '1px solid var(--border)'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', overflow: 'hidden' }}>
-                  {getFileIcon(file)}
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '155px' }} title={file}>
-                    {file}
-                  </span>
-                </div>
-                <button
-                  onClick={() => handleDeleteFile(file)}
-                  title={`Remove ${file}`}
-                  style={{ width: 'auto', padding: '0.2rem', background: 'transparent', color: 'var(--danger)', height: 'auto', cursor: 'pointer' }}
+            {combinedFileNames.map((file) => {
+              const job = jobMap[file];
+              const isInProgress = job && (job.status === 'queued' || job.status === 'processing');
+              const isFailed = job && job.status === 'failed';
+              const pct = job && job.total_chunks > 0
+                ? Math.min(100, Math.round((job.processed_chunks / job.total_chunks) * 100))
+                : 15;
+
+              return (
+                <div
+                  key={file}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    background: 'var(--bg-panel)',
+                    padding: '0.45rem 0.65rem',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                    border: `1px solid ${isFailed ? 'rgba(239, 68, 68, 0.45)' : 'var(--border)'}`
+                  }}
                 >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', overflow: 'hidden' }}>
+                      {isInProgress ? (
+                        <Loader2 size={14} color={workspaceColor} style={{ flexShrink: 0, animation: 'spin 1s linear infinite' }} />
+                      ) : isFailed ? (
+                        <AlertCircle size={14} color="var(--danger)" style={{ flexShrink: 0 }} />
+                      ) : (
+                        getFileIcon(file)
+                      )}
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '148px',
+                          color: isFailed ? 'var(--danger)' : 'var(--text-main)'
+                        }}
+                        title={isFailed && job.error_message ? `${file}: ${job.error_message}` : file}
+                      >
+                        {file}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => handleDeleteFile(file)}
+                      title={`Remove ${file}`}
+                      style={{ width: 'auto', padding: '0.2rem', background: 'transparent', color: 'var(--danger)', height: 'auto', cursor: 'pointer' }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+
+                  {isInProgress && (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.66rem', color: 'var(--text-muted)', marginBottom: '0.2rem' }}>
+                        <span>{job.status === 'queued' ? 'Queued...' : 'Indexing chunks'}</span>
+                        <span>
+                          {job.total_chunks > 0 ? `${job.processed_chunks}/${job.total_chunks}` : 'Parsing'}
+                        </span>
+                      </div>
+                      <div style={{ width: '100%', height: '4px', backgroundColor: 'var(--bg-dark)', borderRadius: '999px', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: '100%',
+                            backgroundColor: workspaceColor,
+                            transition: 'width 0.3s ease'
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {isFailed && (
+                    <span style={{ fontSize: '0.66rem', color: 'var(--danger)' }} title={job.error_message || 'Indexing failed'}>
+                      Failed: {(job.error_message || 'Could not extract text').slice(0, 42)}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {/* Hidden Native File Input */}
@@ -463,7 +583,7 @@ export default function Sidebar({
               color: workspaceColor,
               border: `1px solid ${workspaceColor}55`
             }}>
-              <FolderOpen size={13} /> {uploading ? 'Processing...' : 'Browse Files'}
+              <FolderOpen size={13} /> {uploading ? 'Queuing...' : 'Browse Files'}
             </span>
           </div>
 

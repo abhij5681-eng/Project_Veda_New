@@ -110,3 +110,20 @@ BEGIN
     LIMIT match_count;
 END;
 $$;
+
+CREATE TABLE IF NOT EXISTS document_jobs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_email TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processing', 'completed', 'failed')),
+    total_chunks INTEGER DEFAULT 0,
+    processed_chunks INTEGER DEFAULT 0,
+    error_message TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT unique_user_workspace_file_job UNIQUE (user_email, workspace_id, filename)
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_jobs_user_workspace
+    ON document_jobs (user_email, workspace_id);

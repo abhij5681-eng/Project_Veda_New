@@ -7,24 +7,25 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import edge_tts
 
+from ingestion_worker import run_background_ingestion
 from db_services import (
     delete_workspace,
-    process_pdf, 
-    process_raw_text, 
-    get_embedding, 
-    get_supabase, 
+    process_pdf,
+    process_raw_text,
+    get_embedding,
+    get_supabase,
     upload_to_supabase_storage,
     get_inventory,
     load_chat_history,
-    save_chat_message,  
-    get_subject_text,   
-    delete_file         
+    save_chat_message,
+    get_subject_text,
+    delete_file,
 )
 from auth_services import hash_password, verify_password, generate_otp, send_otp_email
 from ai_services import (
@@ -32,7 +33,7 @@ from ai_services import (
     generate_with_failover_stream,
     extract_concepts,
     get_learner_mastery_profile,
-    build_proactive_workspace_nudge
+    build_proactive_workspace_nudge,
 )
 from quiz_services import router as quiz_router
 from document_parser import extract_text_from_upload, SUPPORTED_EXTENSIONS
@@ -40,9 +41,9 @@ from document_parser import extract_text_from_upload, SUPPORTED_EXTENSIONS
 app = FastAPI(title="Project Veda API")
 
 origins = [
-    "http://localhost:5173",       
+    "http://localhost:5173",
     "http://127.0.0.1:5173",
-    "https://project-veda-taupe.vercel.app",  
+    "https://project-veda-taupe.vercel.app",
 ]
 
 frontend_url = os.getenv("FRONTEND_URL")
@@ -59,19 +60,23 @@ app.add_middleware(
 
 app.include_router(quiz_router)
 
+
 # --- REQUEST MODELS ---
 class LoginReq(BaseModel):
     email: str
     password: str
 
+
 class SignupReq(BaseModel):
     email: str
     password: str
+
 
 class VerifyOtpReq(BaseModel):
     email: str
     otp: str
     password: str
+
 
 class ChatReq(BaseModel):
     user_email: str
@@ -79,25 +84,30 @@ class ChatReq(BaseModel):
     question: str
     language: str = "English"
 
+
 class ToolReq(BaseModel):
     user_email: str
     subject: str
-    tool_type: str  
+    tool_type: str
     language: str = "English"
+
 
 class UpdateHistoryReq(BaseModel):
     user_email: str
     subject: str
     messages: list
 
+
 class PreferencesReq(BaseModel):
     email: str
     chat_color: str
-    language: str 
+    language: str
+
 
 class TtsReq(BaseModel):
     text: str
     language: str = "English"
+
 
 TTS_VOICE_MAP = {
     "English": "en-IN-NeerjaNeural",
@@ -120,38 +130,40 @@ TTS_VOICE_MAP = {
     "Punjabi": "pa-IN-GurpreetNeural",
 }
 
+
 def _clean_text_for_tts(raw_text: str) -> str:
     # 1. Remove source citations like *(Sources: file.pdf)*
-    text = re.sub(r'\*\(Sources?:.*?\)\*', '', raw_text, flags=re.IGNORECASE)
+    text = re.sub(r"\*\(Sources?:.*?\)\*", "", raw_text, flags=re.IGNORECASE)
     # 2. Convert LaTeX math symbols & Unicode arrows into natural spoken words
     symbol_replacements = [
-        (r'\$\\rightarrow\$|\\rightarrow|→', ' to '),
-        (r'\$\\leftarrow\$|\\leftarrow|←', ' from '),
-        (r'\$\\leftrightarrow\$|\\leftrightarrow|↔', ' and '),
-        (r'\$\\Rightarrow\$|\\Rightarrow|⇒', ' implies '),
-        (r'\$\\ge\$|\\ge|≥', ' is greater than or equal to '),
-        (r'\$\\le\$|\\le|≤', ' is less than or equal to '),
-        (r'\$\\neq\$|\\neq|≠', ' is not equal to '),
-        (r'\$\\times\$|\\times|×', ' times '),
+        (r"\$\\rightarrow\$|\\rightarrow|→", " to "),
+        (r"\$\\leftarrow\$|\\leftarrow|←", " from "),
+        (r"\$\\leftrightarrow\$|\\leftrightarrow|↔", " and "),
+        (r"\$\\Rightarrow\$|\\Rightarrow|⇒", " implies "),
+        (r"\$\\ge\$|\\ge|≥", " is greater than or equal to "),
+        (r"\$\\le\$|\\le|≤", " is less than or equal to "),
+        (r"\$\\neq\$|\\neq|≠", " is not equal to "),
+        (r"\$\\times\$|\\times|×", " times "),
     ]
     for pattern, spoken in symbol_replacements:
         text = re.sub(pattern, spoken, text)
     # 3. Remove horizontal divider lines (--- or ***)
-    text = re.sub(r'^\s*[-*_]{3,}\s*$', '', text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*[-*_]{3,}\s*$", "", text, flags=re.MULTILINE)
     # 4. Strip Markdown formatting symbols (*, #, _, `, ~) and leftover $
-    text = re.sub(r'[*#_`~$]+', '', text)
+    text = re.sub(r"[*#_`~$]+", "", text)
     # 5. Turn bullet prefixes into clean sentences
-    text = re.sub(r'^\s*[-•◦]\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*[-•◦]\s+", "", text, flags=re.MULTILINE)
     # 6. Collapse extra spaces and ensure natural sentence pauses
     lines = []
     for line in text.splitlines():
-        line = re.sub(r'\s+', ' ', line).strip()
+        line = re.sub(r"\s+", " ", line).strip()
         if not line:
             continue
         if line[-1] not in ".!?।؟。":
             line += "."
         lines.append(line)
     return " ".join(lines)
+
 
 @app.post("/api/tts")
 async def text_to_speech(req: TtsReq):
@@ -172,6 +184,7 @@ async def text_to_speech(req: TtsReq):
         print(f"TTS Error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to generate speech: {str(e)}")
 
+
 # --- AUTH ENDPOINTS ---
 @app.post("/api/auth/login")
 def login(req: LoginReq):
@@ -181,30 +194,40 @@ def login(req: LoginReq):
         return {"status": "success", "user_email": req.email}
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
+
 @app.post("/api/auth/send-otp")
 def request_otp(req: SignupReq):
     supabase = get_supabase()
     existing = supabase.table("custom_users").select("email").eq("email", req.email).execute()
     if existing.data:
         raise HTTPException(status_code=400, detail="Account already exists")
-    
+
     otp = generate_otp()
     expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
-    
-    supabase.table("otp_requests").upsert({
-        "email": req.email, 
-        "otp_code": otp,
-        "expires_at": expires
-    }).execute()
-    
+
+    supabase.table("otp_requests").upsert(
+        {
+            "email": req.email,
+            "otp_code": otp,
+            "expires_at": expires,
+        }
+    ).execute()
+
     if send_otp_email(req.email, otp):
         return {"message": "OTP sent successfully"}
     raise HTTPException(status_code=500, detail="Failed to send OTP")
 
+
 @app.post("/api/auth/verify-otp")
 def verify_otp(req: VerifyOtpReq):
     supabase = get_supabase()
-    otp_res = supabase.table("otp_requests").select("*").eq("email", req.email).eq("otp_code", req.otp).execute()
+    otp_res = (
+        supabase.table("otp_requests")
+        .select("*")
+        .eq("email", req.email)
+        .eq("otp_code", req.otp)
+        .execute()
+    )
     if otp_res.data:
         hashed_pw = hash_password(req.password)
         supabase.table("custom_users").insert({"email": req.email, "password_hash": hashed_pw}).execute()
@@ -212,16 +235,20 @@ def verify_otp(req: VerifyOtpReq):
         return {"status": "success", "message": "Account created!"}
     raise HTTPException(status_code=400, detail="Invalid OTP code")
 
+
 # --- PREFERENCES ENDPOINTS ---
 @app.post("/api/user/preferences")
 def update_preferences(req: PreferencesReq):
     supabase = get_supabase()
-    supabase.table("user_preferences").upsert({
-        "email": req.email,
-        "chat_color": req.chat_color,
-        "language": req.language
-    }).execute()
+    supabase.table("user_preferences").upsert(
+        {
+            "email": req.email,
+            "chat_color": req.chat_color,
+            "language": req.language,
+        }
+    ).execute()
     return {"status": "success"}
+
 
 @app.get("/api/user/preferences/{email}")
 def get_preferences(email: str):
@@ -231,10 +258,12 @@ def get_preferences(email: str):
         return res.data[0]
     return {"chat_color": "#6366f1", "language": "English"}
 
-# --- WORKSPACE & INGESTION ENDPOINTS ---
+
+# --- WORKSPACE & ASYNC INGESTION ENDPOINTS ---
 @app.get("/api/inventory/{user_email}")
 def fetch_inventory(user_email: str):
     return get_inventory(user_email)
+
 
 @app.delete("/api/workspace")
 def remove_workspace(subject: str, user_email: str):
@@ -243,135 +272,143 @@ def remove_workspace(subject: str, user_email: str):
         supabase = get_supabase()
         supabase.table("concept_mastery").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
         supabase.table("quiz_sessions").delete().eq("user_id", user_email).eq("workspace_id", subject).execute()
+        supabase.table("document_jobs").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
     except Exception as e:
         print(f"Warning: Secondary workspace cleanup error: {e}")
     return {"status": "workspace deleted"}
 
-@app.post("/api/upload")
+
+@app.post("/api/upload", status_code=202)
 async def upload_file(
+    background_tasks: BackgroundTasks,
     user_email: str = Form(...),
     subject: str = Form(...),
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
 ):
     ext = os.path.splitext(file.filename.lower())[1]
     if ext not in SUPPORTED_EXTENSIONS:
         return {
             "message": f"Unsupported file format ({ext}): {file.filename}",
-            "status": "ignored"
+            "status": "ignored",
         }
 
     try:
         contents = await file.read()
+        if not contents:
+            raise HTTPException(status_code=400, detail=f"Uploaded file '{file.filename}' is empty.")
 
-        extracted_text = extract_text_from_upload(
-            file_bytes=contents,
+        supabase = get_supabase()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        job_res = (
+            supabase.table("document_jobs")
+            .upsert(
+                {
+                    "user_email": user_email,
+                    "workspace_id": subject,
+                    "filename": file.filename,
+                    "status": "queued",
+                    "total_chunks": 0,
+                    "processed_chunks": 0,
+                    "error_message": None,
+                    "updated_at": now_iso,
+                },
+                on_conflict="user_email,workspace_id,filename",
+            )
+            .execute()
+        )
+        job_id = job_res.data[0]["id"]
+
+        background_tasks.add_task(
+            run_background_ingestion,
+            job_id=job_id,
+            user_email=user_email,
+            subject=subject,
             filename=file.filename,
-            content_type=file.content_type or ""
+            content_type=file.content_type or "",
+            file_bytes=contents,
         )
 
-        if not extracted_text or not extracted_text.strip():
-            raise HTTPException(
-                status_code=400,
-                detail=f"Could not extract readable text from {file.filename}."
-            )
+        return {
+            "message": f"Indexing started for {file.filename}",
+            "status": "queued",
+            "job_id": job_id,
+            "filename": file.filename,
+        }
 
-        chunks = process_raw_text(extracted_text)
-        upload_to_supabase_storage(user_email, subject, file.filename, contents)
-        
-        supabase = get_supabase()
-        for chunk in chunks:
-            embedding = get_embedding(chunk)
-            supabase.table("veda_documents").insert({
-                "user_email": user_email,
-                "subject": subject,
-                "source": file.filename,
-                "content": chunk,
-                "embedding": embedding
-            }).execute()
-            
-        try:
-            print(f"Extracting concepts from {file.filename}...")
-            full_text = "\n".join(chunks)[:30000]
-            concepts = extract_concepts(full_text)
-            
-            if concepts:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                concept_rows = [
-                    {
-                        "user_email": user_email,
-                        "workspace_id": subject,
-                        "concept_name": concept.strip(),
-                        "status": "Untested",
-                        "correct_count": 0,
-                        "total_attempts": 0,
-                        "updated_at": now_iso
-                    }
-                    for concept in concepts if concept and concept.strip()
-                ]
-                supabase.table("concept_mastery").upsert(
-                    concept_rows,
-                    on_conflict="user_email,workspace_id,concept_name",
-                    ignore_duplicates=True
-                ).execute()
-                print(f"Extracted and saved {len(concept_rows)} concepts to database!")
-        except Exception as e:
-            print(f"Warning: Concept extraction failed: {e}")
-            
-        return {"message": f"Successfully uploaded {file.filename}", "status": "success"}
-        
     except HTTPException:
         raise
     except Exception as e:
-        print(f"Upload error: {e}")
+        print(f"Upload queue error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-    
+
+
+@app.get("/api/upload/status")
+def get_upload_status(user_email: str, subject: str):
+    """Returns active and recent background ingestion jobs for the workspace."""
+    supabase = get_supabase()
+    res = (
+        supabase.table("document_jobs")
+        .select("id, filename, status, total_chunks, processed_chunks, error_message, updated_at")
+        .eq("user_email", user_email)
+        .eq("workspace_id", subject)
+        .order("updated_at", desc=True)
+        .execute()
+    )
+    return {"jobs": res.data or []}
+
+
 @app.delete("/api/file")
 async def delete_document(
-    filename: str, 
-    subject: str, 
-    user_email: str
+    filename: str,
+    subject: str,
+    user_email: str,
 ):
     try:
         supabase = get_supabase()
         file_path = f"{user_email}/{subject}/{filename}"
         supabase.storage.from_("veda_pdfs").remove([file_path])
         delete_file(user_email, subject, filename)
+        supabase.table("document_jobs").delete().eq("user_email", user_email).eq("workspace_id", subject).eq("filename", filename).execute()
         return {"message": f"Successfully deleted {filename} from storage and memory"}
     except Exception as e:
         print(f"Delete error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
 
 # --- CHAT, PROACTIVE NUDGE & ADAPTIVE TEACHER TOOLS ENDPOINTS ---
 @app.get("/api/chat/history")
 def get_chat_history(user_email: str, subject: str):
     return load_chat_history(user_email, subject)
 
+
 @app.get("/api/chat/nudge")
 def get_proactive_nudge(user_email: str, subject: str, language: str = "English"):
     return build_proactive_workspace_nudge(user_email, subject, language)
+
 
 @app.put("/api/chat/history")
 def update_chat_history(req: UpdateHistoryReq):
     supabase = get_supabase()
     try:
         supabase.table("chat_history").delete().eq("email", req.user_email).eq("subject", req.subject).execute()
-        
+
         if req.messages:
             new_rows = [
                 {
-                    "email": req.user_email, 
-                    "subject": req.subject, 
-                    "role": msg["role"], 
-                    "content": msg["content"]
-                } 
+                    "email": req.user_email,
+                    "subject": req.subject,
+                    "role": msg["role"],
+                    "content": msg["content"],
+                }
                 for msg in req.messages
             ]
             supabase.table("chat_history").insert(new_rows).execute()
-            
+
         return {"status": "success"}
     except Exception as e:
         print(f"Edit error: {e}")
         raise HTTPException(status_code=500, detail="Failed to save edited message")
+
 
 @app.post("/api/chat/stream")
 async def chat_stream(req: ChatReq, request: Request):
@@ -390,8 +427,9 @@ async def chat_stream(req: ChatReq, request: Request):
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 
+
 @app.post("/api/tools/generate")
-def generate_tool(req: ToolReq):
+async def generate_tool(req: ToolReq, request: Request):
     subject_text = get_subject_text(req.subject, req.user_email)
     if not subject_text:
         raise HTTPException(status_code=400, detail="No content available for this workspace.")
@@ -438,11 +476,14 @@ FORMATTING & PEDAGOGY RULES:
 Uploaded Notes ({req.subject}):
 {subject_text[:30000]}"""
 
-    def event_generator():
+    async def event_generator():
         full_response = ""
         for chunk in generate_with_failover_stream(prompt):
+            if await request.is_disconnected():
+                break
             full_response += chunk
             yield chunk
-        save_chat_message(req.user_email, req.subject, "assistant", full_response)
+        if full_response.strip():
+            save_chat_message(req.user_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
