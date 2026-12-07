@@ -32,7 +32,9 @@ import {
   EyeOff,
   Copy,
   Check,
-  BookMarked
+  BookMarked,
+  Clock,
+  Flame
 } from 'lucide-react';
 
 const AnswerSpoiler = ({ answerText, chatColor, renderInline }) => {
@@ -99,6 +101,25 @@ const TypewriterMessage = ({ content, isLast, loading, formatMessage }) => {
       {isLast && loading && <span className="cursor-blink"></span>}
     </>
   );
+};
+
+const formatNextReviewLabel = (concept) => {
+  const status = concept.status || 'Untested';
+  if (status === 'Untested') return 'Not quizzed yet';
+  if (concept.is_due) return 'Due now';
+  if (!concept.next_review_at) return 'Scheduled';
+
+  const nextTime = new Date(concept.next_review_at).getTime();
+  if (Number.isNaN(nextTime)) return 'Scheduled';
+
+  const diffMs = nextTime - Date.now();
+  if (diffMs <= 0) return 'Due now';
+
+  const diffHours = Math.round(diffMs / (1000 * 60 * 60));
+  if (diffHours < 24) return `In ${Math.max(1, diffHours)}h`;
+
+  const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
+  return `In ${diffDays}d`;
 };
 
 export default function ChatInterface({ userEmail, activeSubject, isMobile, onOpenSidebar, chatColor, language }) {
@@ -768,11 +789,11 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       {/* LEARNER DASHBOARD MODAL */}
       {isDashboardOpen && (
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '680px', maxHeight: '85vh', borderRadius: '12px', border: '1px solid var(--border)', padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
+          <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '720px', maxHeight: '85vh', borderRadius: '12px', border: '1px solid var(--border)', padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
                 <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <BarChart3 color={chatColor} size={22} /> Learner Mastery Dashboard
+                  <BarChart3 color={chatColor} size={22} /> Learner Mastery & Spaced Repetition
                 </h3>
                 <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                   Workspace: {activeSubject}
@@ -786,32 +807,40 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             {dashboardLoading ? (
               <div style={{ padding: '3rem 0', textAlign: 'center', color: 'var(--text-muted)' }}>
                 <Loader2 size={24} color={chatColor} />
-                <p style={{ marginTop: '0.75rem' }}>Loading concept mastery breakdown...</p>
+                <p style={{ marginTop: '0.75rem' }}>Loading concept mastery & review schedule...</p>
               </div>
             ) : dashboardData && dashboardData.summary ? (
               <>
-                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)', gap: '0.75rem' }}>
-                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Overall Accuracy</div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: chatColor, marginTop: '0.25rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(5, 1fr)', gap: '0.65rem' }}>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.85rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Accuracy</div>
+                    <div style={{ fontSize: '1.35rem', fontWeight: '700', color: chatColor, marginTop: '0.2rem' }}>
                       {dashboardData.summary.overall_accuracy}%
                     </div>
                   </div>
-                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
-                    <div style={{ fontSize: '0.75rem', color: '#10b981' }}>Strong</div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: '#10b981', marginTop: '0.25rem' }}>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.85rem', borderRadius: '8px', border: `1px solid ${(dashboardData.summary.due_for_review || 0) > 0 ? '#a855f7' : 'var(--border)'}` }}>
+                    <div style={{ fontSize: '0.72rem', color: '#a855f7', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                      <Clock size={12} /> Due Today
+                    </div>
+                    <div style={{ fontSize: '1.35rem', fontWeight: '700', color: '#a855f7', marginTop: '0.2rem' }}>
+                      {dashboardData.summary.due_for_review || 0}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.85rem', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
+                    <div style={{ fontSize: '0.72rem', color: '#10b981' }}>Strong</div>
+                    <div style={{ fontSize: '1.35rem', fontWeight: '700', color: '#10b981', marginTop: '0.2rem' }}>
                       {dashboardData.summary.strong}
                     </div>
                   </div>
-                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
-                    <div style={{ fontSize: '0.75rem', color: '#f59e0b' }}>Moderate</div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: '#f59e0b', marginTop: '0.25rem' }}>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.85rem', borderRadius: '8px', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                    <div style={{ fontSize: '0.72rem', color: '#f59e0b' }}>Moderate</div>
+                    <div style={{ fontSize: '1.35rem', fontWeight: '700', color: '#f59e0b', marginTop: '0.2rem' }}>
                       {dashboardData.summary.moderate}
                     </div>
                   </div>
-                  <div style={{ background: 'var(--bg-dark)', padding: '0.9rem', borderRadius: '8px', border: '1px solid rgba(239, 68, 68, 0.35)' }}>
-                    <div style={{ fontSize: '0.75rem', color: '#ef4444' }}>Weak</div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: '700', color: '#ef4444', marginTop: '0.25rem' }}>
+                  <div style={{ background: 'var(--bg-dark)', padding: '0.85rem', borderRadius: '8px', border: '1px solid rgba(239, 68, 68, 0.35)', gridColumn: isMobile ? 'span 2' : 'auto' }}>
+                    <div style={{ fontSize: '0.72rem', color: '#ef4444' }}>Weak</div>
+                    <div style={{ fontSize: '1.35rem', fontWeight: '700', color: '#ef4444', marginTop: '0.2rem' }}>
                       {dashboardData.summary.weak}
                     </div>
                   </div>
@@ -828,23 +857,66 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                       const attempts = c.total_attempts || 0;
                       const correct = c.correct_count || 0;
                       const pct = attempts > 0 ? Math.round((correct / attempts) * 100) : 0;
+                      const isDue = Boolean(c.is_due);
+                      const streak = c.repetition_count || 0;
+                      const reviewLabel = formatNextReviewLabel(c);
 
                       return (
-                        <div key={c.id} style={{ background: 'var(--bg-dark)', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                            <span style={{ color: 'var(--text-main)', fontWeight: '600', fontSize: '0.95rem', textTransform: 'capitalize' }}>
-                              {c.concept_name.replace(/_/g, ' ')}
-                            </span>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '600', background: badge.bg, border: `1px solid ${badge.border}`, color: badge.color }}>
-                              {badge.icon} {c.status || 'Untested'}
-                            </span>
+                        <div key={c.id} style={{ background: 'var(--bg-dark)', padding: '0.85rem 1rem', borderRadius: '8px', border: `1px solid ${isDue ? 'rgba(168, 85, 247, 0.5)' : 'var(--border)'}`, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                              <span style={{ color: 'var(--text-main)', fontWeight: '600', fontSize: '0.95rem', textTransform: 'capitalize' }}>
+                                {c.concept_name.replace(/_/g, ' ')}
+                              </span>
+                              {isDue && (
+                                <span style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.25rem',
+                                  padding: '0.15rem 0.5rem',
+                                  borderRadius: '999px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: '700',
+                                  background: 'rgba(168, 85, 247, 0.16)',
+                                  border: '1px solid #a855f7',
+                                  color: '#c084fc'
+                                }}>
+                                  <Clock size={11} /> Due for Review
+                                </span>
+                              )}
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                              {streak > 0 && (
+                                <span
+                                  title={`${streak} consecutive correct recall${streak > 1 ? 's' : ''}`}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '600',
+                                    color: '#f59e0b',
+                                    background: 'rgba(245, 158, 11, 0.12)',
+                                    padding: '0.18rem 0.45rem',
+                                    borderRadius: '6px'
+                                  }}
+                                >
+                                  <Flame size={12} /> {streak}x
+                                </span>
+                              )}
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '600', background: badge.bg, border: `1px solid ${badge.border}`, color: badge.color }}>
+                                {badge.icon} {c.status || 'Untested'}
+                              </span>
+                            </div>
                           </div>
+
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                             <div style={{ flex: 1, height: '6px', background: 'rgba(128,128,128,0.18)', borderRadius: '999px', overflow: 'hidden' }}>
                               <div style={{ width: `${pct}%`, height: '100%', background: badge.color, transition: 'width 0.3s ease' }} />
                             </div>
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', minWidth: '75px', textAlign: 'right' }}>
-                              {attempts > 0 ? `${correct}/${attempts} (${pct}%)` : 'Not quizzed'}
+                            <span style={{ fontSize: '0.74rem', color: isDue ? '#c084fc' : 'var(--text-muted)', fontWeight: isDue ? '600' : '400', minWidth: '130px', textAlign: 'right' }}>
+                              {attempts > 0 ? `${correct}/${attempts} (${pct}%) • ${reviewLabel}` : reviewLabel}
                             </span>
                           </div>
                         </div>
@@ -854,9 +926,12 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 </div>
 
                 {dashboardData.concepts.length > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.25rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.25rem', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                      SM-2 prioritizes weak concepts first, then concepts due for review.
+                    </span>
                     <button onClick={handlePracticeAdaptive} className="btn-primary" style={{ width: 'auto', backgroundColor: chatColor, borderColor: chatColor, color: '#fff', padding: '0.7rem 1.25rem', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: '600' }}>
-                      <Sparkles size={16} /> Practice Priority Concepts
+                      <Sparkles size={16} /> {(dashboardData.summary.due_for_review || 0) > 0 ? `Review Due Concepts (${dashboardData.summary.due_for_review})` : 'Practice Priority Concepts'}
                     </button>
                   </div>
                 )}
@@ -880,7 +955,9 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                   <Sparkles color={chatColor} size={20} /> Adaptive Check from Veda
                 </h3>
                 <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                  Tailored to your concept mastery in {activeSubject}
+                  {quizData?.is_due_review
+                    ? `Spaced-repetition refresher in ${activeSubject}`
+                    : `Tailored to your concept mastery in ${activeSubject}`}
                 </span>
               </div>
               <button onClick={handleDeferQuiz} style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', padding: '0.5rem', borderRadius: '8px', border: '1px solid transparent' }} onMouseOver={(e) => e.currentTarget.style.border = '1px solid var(--border)'} onMouseOut={(e) => e.currentTarget.style.border = '1px solid transparent'}>
@@ -958,7 +1035,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 {selectedOption && (
                   <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: '8px', background: selectedOption === quizData.correct_answer ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444'}` }}>
                     <p style={{ color: selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444', fontWeight: '600' }}>
-                      {selectedOption === quizData.correct_answer ? '✨ Correct! Mastery score updated.' : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
+                      {selectedOption === quizData.correct_answer ? '✨ Correct! Mastery score & next review interval updated.' : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
                     </p>
                   </div>
                 )}
@@ -1304,7 +1381,9 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.85rem', color: 'var(--text-main)' }}>
             <Sparkles size={17} color={chatColor} style={{ flexShrink: 0 }} />
-            <span><strong>Quick Concept Check ready</strong> based on what we just covered.</span>
+            <span>
+              <strong>{pendingCheckInCard.is_due_review ? 'Spaced-Repetition Check ready' : 'Quick Concept Check ready'}</strong> based on your study progress.
+            </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
             <button
