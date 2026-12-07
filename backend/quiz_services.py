@@ -232,10 +232,11 @@ async def generate_quiz_question(request: QuizRequest):
             .execute()
         )
         existing_concepts = existing_concepts_res.data or []
+        recent_set = {c.strip().lower() for c in concepts_tested[-4:]}
         due_names = [
             c["concept_name"]
             for c in existing_concepts
-            if _is_concept_due(c, now_utc) and c["concept_name"] not in concepts_tested[-10:]
+            if _is_concept_due(c, now_utc) and c["concept_name"].strip().lower() not in recent_set
         ]
         existing_names = [c["concept_name"] for c in existing_concepts]
 
@@ -244,26 +245,28 @@ async def generate_quiz_question(request: QuizRequest):
         if not rag_context:
             raise HTTPException(status_code=400, detail="No study notes found in this workspace to generate a quiz.")
 
-        # 4. Construct Strict JSON Prompt prioritizing SM-2 due concepts
+        # 4. Construct Strict Anti-Duplicate JSON Prompt prioritizing SM-2 due concepts
         if due_names:
             concept_hint = (
                 f"Prioritize choosing `concept_tested` from these concepts due for spaced-repetition review: {due_names[:8]}. "
                 f"All workspace concepts: {existing_names}."
             )
         elif existing_names:
-            concept_hint = f"Choose `concept_tested` from this list of workspace concepts if applicable: {existing_names}. Otherwise provide a concise 2-4 word concept name in English."
+            concept_hint = f"Choose `concept_tested` from this list of workspace concepts (avoiding {concepts_tested[-4:]} if others exist): {existing_names}."
         else:
             concept_hint = "Provide a concise 2-4 word concept name in English for `concept_tested`."
 
         system_prompt = f"""You are an expert educational tutor generating a multiple-choice quiz question grounded ONLY in the Grounded Syllabus Context for workspace "{request.workspace_id}".
 
 Constraints:
-1. Generate EXACTLY ONE multiple-choice question testing the source material.
-2. DO NOT test any of these recently tested concepts unless all concepts are exhausted: {concepts_tested[-10:]}
-3. DO NOT repeat or substantially rephrase any of these previous questions: {previous_questions[-15:]}
-4. Provide exactly 4 options.
-5. {concept_hint}
-6. CRITICAL: The text for question, options, and correct_answer MUST be translated and written in {request.language}.
+1. Generate EXACTLY ONE brand-new multiple-choice question testing the source material.
+2. DO NOT test any of these recently tested concepts unless all concepts are exhausted: {concepts_tested[-6:]}
+3. STRICT ANTI-DUPLICATION: You MUST NOT repeat, paraphrase, or ask about the exact same fact/answer as ANY of these previous questions:
+{json.dumps(previous_questions[-20:], ensure_ascii=False)}
+4. Ask about a DIFFERENT detail, mechanism, comparison, or scenario from the Grounded Syllabus Context.
+5. Provide exactly 4 options.
+6. {concept_hint}
+7. CRITICAL: The text for question, options, and correct_answer MUST be translated and written in {request.language}.
 
 Return ONLY a raw JSON object matching this exact structure (keep dictionary keys in English):
 {{
@@ -277,7 +280,7 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
             task_type="manual_quiz",
             system_prompt=system_prompt,
             rag_chunks=[rag_context[:14000]],
-            user_prompt=f"Generate one non-duplicate multiple-choice question in {request.language}.",
+            user_prompt=f"Generate one brand-new, non-duplicate multiple-choice question in {request.language} (attempt #{len(previous_questions) + 1}).",
             modality="text",
             json_mode=True,
         )
@@ -317,9 +320,9 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
             if inserted.data:
                 quiz_data["concept_id"] = inserted.data[0]["id"]
 
-        # 6. Persist anti-duplicate session state only after full validation succeeds
-        new_concepts = concepts_tested + [tested_name]
-        new_questions = previous_questions + [quiz_data["question"]]
+        # 6. Persist anti-duplicate session state
+        new_concepts = (concepts_tested + [tested_name])[-30:]
+        new_questions = (previous_questions + [quiz_data["question"]])[-30:]
 
         supabase.table("quiz_sessions").update(
             {
@@ -354,11 +357,38 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         if not concept_res.data:
             return {"status": "skip", "message": "No concepts extracted yet."}
 
-        # SM-2 Priority Bucket:
-        # 0 = Weak, 1 = Due for Review (Moderate/Strong with next_review_at <= now), 2 = Untested, 3 = Scheduled Future
+        # Fetch or initialize active session so we know which concepts & questions were just asked
+        session_response = (
+            supabase.table("quiz_sessions")
+            .select("*")
+            .eq("user_id", request.user_email)
+            .eq("workspace_id", request.workspace_id)
+            .eq("is_active", True)
+            .execute()
+        )
+
+        if session_response.data:
+            session_data = session_response.data[0]
+            session_id = session_data["id"]
+            concepts_tested = session_data.get("concepts_tested", []) or []
+            previous_questions = session_data.get("previous_questions", []) or []
+        else:
+            inserted_session = (
+                supabase.table("quiz_sessions")
+                .insert({"user_id": request.user_email, "workspace_id": request.workspace_id})
+                .execute()
+            )
+            session_id = inserted_session.data[0]["id"]
+            concepts_tested = []
+            previous_questions = []
+
+        # Penalize concepts tested in the last 2 questions so Veda rotates smoothly
+        recently_tested = {c.strip().lower() for c in concepts_tested[-2:]} if len(concept_res.data) > 1 else set()
+
         def _sm2_sort_key(c: dict):
             status = c.get("status") or "Untested"
             next_rev = _parse_iso(c.get("next_review_at")) or now_utc
+            is_recent = 1 if c.get("concept_name", "").strip().lower() in recently_tested else 0
             if status == "Weak":
                 bucket = 0
             elif status in ("Moderate", "Strong") and next_rev <= now_utc:
@@ -367,7 +397,7 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
                 bucket = 2
             else:
                 bucket = 3
-            return (bucket, next_rev)
+            return (is_recent, bucket, next_rev)
 
         sorted_concepts = sorted(concept_res.data, key=_sm2_sort_key)
         target_concept = sorted_concepts[0]
@@ -402,23 +432,6 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
 
         rag_chunks = [doc["content"] for doc in docs_res.data]
 
-        session_response = (
-            supabase.table("quiz_sessions")
-            .select("*")
-            .eq("user_id", request.user_email)
-            .eq("workspace_id", request.workspace_id)
-            .eq("is_active", True)
-            .execute()
-        )
-
-        previous_questions = []
-        if session_response.data:
-            previous_questions = session_response.data[0].get("previous_questions", []) or []
-        else:
-            supabase.table("quiz_sessions").insert(
-                {"user_id": request.user_email, "workspace_id": request.workspace_id}
-            ).execute()
-
         if concept_status == "Weak":
             difficulty_guidance = "The student previously struggled with this concept (Weak mastery). Ask a clear, foundational reinforcement question."
         elif is_due_review:
@@ -432,11 +445,13 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
 {difficulty_guidance}
 
 Constraints:
-1. Generate EXACTLY ONE multiple-choice question strictly supported by the Grounded Syllabus Context.
+1. Generate EXACTLY ONE brand-new multiple-choice question strictly supported by the Grounded Syllabus Context.
 2. DO NOT invent facts outside the Grounded Syllabus Context.
-3. DO NOT test, repeat, or substantially rephrase ANY of these previously asked questions: {previous_questions[-15:]}
-4. Provide exactly 4 options.
-5. CRITICAL: The question, options, and correct_answer MUST be written in {request.language}.
+3. STRICT ANTI-DUPLICATION: You MUST NOT repeat, rephrase, or test the exact same fact/answer as ANY of these previously asked questions:
+{json.dumps(previous_questions[-20:], ensure_ascii=False)}
+4. Ask about a DIFFERENT facet, step, comparison, or consequence in the Grounded Syllabus Context.
+5. Provide exactly 4 options.
+6. CRITICAL: The question, options, and correct_answer MUST be written in {request.language}.
 
 Return ONLY a raw JSON object matching this exact structure:
 {{
@@ -450,12 +465,23 @@ Return ONLY a raw JSON object matching this exact structure:
             task_type="proactive_quiz",
             system_prompt=system_prompt,
             rag_chunks=rag_chunks,
-            user_prompt=f"Generate one proactive concept check MCQ for '{concept_name}' in {request.language}.",
+            user_prompt=f"Generate one brand-new, non-duplicate proactive MCQ for '{concept_name}' in {request.language} (question #{len(previous_questions) + 1}).",
             modality="text",
             json_mode=True,
         )
 
         quiz_data = _parse_and_validate_mcq(raw_text, fallback_concept=concept_name)
+
+        # Persist question & concept into quiz_sessions immediately so it can never repeat
+        new_concepts = (concepts_tested + [concept_name])[-30:]
+        new_questions = (previous_questions + [quiz_data["question"]])[-30:]
+        supabase.table("quiz_sessions").update(
+            {
+                "concepts_tested": new_concepts,
+                "previous_questions": new_questions,
+            }
+        ).eq("id", session_id).execute()
+
         quiz_data["status"] = "success"
         quiz_data["concept_id"] = target_concept["id"]
         quiz_data["is_due_review"] = is_due_review
@@ -495,7 +521,7 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
                 prev_qs = session_data.get("previous_questions", []) or []
                 if request.question_text not in prev_qs:
                     supabase.table("quiz_sessions").update(
-                        {"previous_questions": prev_qs + [request.question_text]}
+                        {"previous_questions": (prev_qs + [request.question_text])[-30:]}
                     ).eq("id", session_data["id"]).execute()
 
         return {
