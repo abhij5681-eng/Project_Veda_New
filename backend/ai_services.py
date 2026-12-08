@@ -1,6 +1,7 @@
 import json
 from typing import Optional
 from datetime import datetime, timezone
+from google.genai import types
 from db_services import get_supabase, get_embedding, get_subject_text
 from llm_router import llm_router
 
@@ -16,7 +17,6 @@ def _parse_iso_utc(ts: Optional[str]) -> Optional[datetime]:
 
 
 def _get_user_display_name(user_email: str) -> str:
-    """Fetches the learner's chosen display name from user_preferences if set."""
     try:
         supabase = get_supabase()
         res = (
@@ -33,7 +33,6 @@ def _get_user_display_name(user_email: str) -> str:
 
 
 def generate_with_failover_stream(prompt: str, task_type: str = "study_tool"):
-    """Streams adaptive study tools/quizzes through the 3-tier LLM router."""
     for chunk in llm_router.stream_text(
         task_type=task_type,
         user_prompt=prompt,
@@ -42,7 +41,6 @@ def generate_with_failover_stream(prompt: str, task_type: str = "study_tool"):
 
 
 def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
-    """Fetches concept_mastery rows; auto-backfills from veda_documents if notes exist but concepts are empty."""
     supabase = get_supabase()
     try:
         res = (
@@ -56,7 +54,6 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
         if rows:
             return rows
 
-        # Auto-backfill if notes exist in veda_documents but concept_mastery has 0 rows
         existing_text = get_subject_text(workspace_id, user_email)
         if existing_text and existing_text.strip():
             concepts = extract_concepts(existing_text)
@@ -100,7 +97,6 @@ def _ensure_workspace_concepts(user_email: str, workspace_id: str) -> list:
 
 
 def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
-    """Fetches and structures the student's concept_mastery and SM-2 due-review state."""
     rows = _ensure_workspace_concepts(user_email, workspace_id)
     now_utc = datetime.now(timezone.utc)
 
@@ -147,7 +143,6 @@ def get_learner_mastery_profile(user_email: str, workspace_id: str) -> dict:
 
 
 def _build_adaptive_pedagogy_block(profile: dict) -> str:
-    """Creates capped, edge-case-safe pedagogical adaptation instructions."""
     if not profile["has_concepts"] or not profile["has_assessments"]:
         return """
 ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
@@ -173,12 +168,11 @@ ADAPTIVE TEACHING RULES:
 2. If the student's question touches a concept DUE FOR SPACED-REPETITION REVIEW, give a crisp, high-yield explanation and end with a quick active-recall check question to reinforce long-term retention.
 3. If the student's question touches any STRONG concept (not due for decay review), switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
 4. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
-5. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context.
+5. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context (or the student's attached screenshot if one is provided).
 """
 
 
 def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language: str = "English") -> dict:
-    """Builds a context-aware proactive welcome/study nudge based on workspace files, mastery, and SM-2 due dates."""
     try:
         supabase = get_supabase()
         docs_res = (
@@ -202,7 +196,7 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             "status": "empty",
             "mode": "onboarding",
             "title": f"Welcome to {workspace_id}" + (f", {display_name}" if display_name else ""),
-            "message": "Upload your lecture notes, slides, or diagrams in the sidebar so I can map your concepts and build a personalized study plan.",
+            "message": "Upload your lecture notes, slides, or diagrams in the sidebar—or paste a screenshot directly in chat—to get started.",
             "actions": [],
         }
 
@@ -220,7 +214,6 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
-    # Priority 1: Weak concepts -> Remediation Nudge
     if profile["weak"]:
         focus_concept = profile["weak"][0]
         secondary = f" and {profile['weak'][1]}" if len(profile["weak"]) > 1 else ""
@@ -241,7 +234,6 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
-    # Priority 2: SM-2 Due Reviews -> Forgetting-Curve Retention Nudge
     if profile.get("due_review"):
         due_first = profile["due_review"][0]
         due_count = len(profile["due_review"])
@@ -266,7 +258,6 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
-    # Priority 3: Moderate or Untested concepts -> Guided Exploration Nudge
     if profile["moderate"] or profile["untested"]:
         topic_pool = profile["moderate"] + profile["untested"]
         top_topics = topic_pool[:3]
@@ -289,7 +280,6 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
             ],
         }
 
-    # Priority 4: All concepts Strong and up to date -> Mastery Challenge Nudge
     top_strong = profile["strong"][0] if profile["strong"] else workspace_id
     return {
         "status": "ready",
@@ -309,29 +299,43 @@ def build_proactive_workspace_nudge(user_email: str, workspace_id: str, language
     }
 
 
-def ask_veda_stream(user_email, question, subject_name, chat_history, language="English", is_guest: bool = False):
-    """Main RAG chat stream enriched with live student concept_mastery adaptation and 3-tier failover."""
+def ask_veda_stream(
+    user_email,
+    question,
+    subject_name,
+    chat_history,
+    language="English",
+    is_guest: bool = False,
+    image_bytes: Optional[bytes] = None,
+    image_mime: Optional[str] = None,
+):
+    """Main RAG chat stream supporting text and pasted screenshots with 3-tier failover."""
     supabase = get_supabase()
-    query_embedding = get_embedding(question)
+    rag_chunks = []
 
-    results = supabase.rpc(
-        "match_veda_documents",
-        {
-            "query_embedding": query_embedding,
-            "match_email": user_email,
-            "match_subject": subject_name,
-            "match_count": 4,
-        },
-    ).execute()
+    if question and question.strip():
+        try:
+            query_embedding = get_embedding(question)
+            results = supabase.rpc(
+                "match_veda_documents",
+                {
+                    "query_embedding": query_embedding,
+                    "match_email": user_email,
+                    "match_subject": subject_name,
+                    "match_count": 4,
+                },
+            ).execute()
+            if results.data:
+                rag_chunks = [
+                    f"--- START SOURCE: {row['source']} ---\n{row['content']}\n--- END SOURCE ---"
+                    for row in results.data
+                ]
+        except Exception as e:
+            print(f"RAG retrieval warning: {e}")
 
-    if not results.data:
+    if not rag_chunks and not image_bytes:
         yield f"I don't have any notes on '{subject_name}' in your personal records to answer this yet."
         return
-
-    rag_chunks = [
-        f"--- START SOURCE: {row['source']} ---\n{row['content']}\n--- END SOURCE ---"
-        for row in results.data
-    ]
 
     formatted_history = [
         {"role": msg.get("role", "user"), "content": msg.get("content", "")}
@@ -346,7 +350,7 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
         learner_identity_line = (
             f"LEARNER IDENTITY: The student's name is '{display_name}'. "
             f"If the student opens with a casual greeting, greet them warmly once using '{display_name}'. "
-            f"If they jump straight into an academic question, answer directly without greeting fluff.\n"
+            f"If they jump straight into an academic question or screenshot, answer directly without greeting fluff.\n"
         )
     elif display_name:
         learner_identity_line = (
@@ -361,12 +365,22 @@ def ask_veda_stream(user_email, question, subject_name, chat_history, language="
     mastery_profile = get_learner_mastery_profile(user_email, subject_name)
     adaptive_block = _build_adaptive_pedagogy_block(mastery_profile)
 
+    vision_instruction = ""
+    if image_bytes:
+        vision_instruction = """
+BEHAVIOR 3: ATTACHED SCREENSHOT / IMAGE ANALYSIS
+The student has pasted or attached an image/screenshot directly in chat.
+- Carefully inspect all text, equations, code, errors, diagrams, or questions shown in the image.
+- Explain, debug, or solve what is shown in the image clearly and step-by-step in {language}.
+- If relevant Grounded Syllabus Context is also provided, connect your explanation to their uploaded notes and cite those source files at the end.
+""".format(language=language)
+
     system_prompt = f"""You are Veda, an experienced, warm, and adaptive human-like AI tutor for the subject workspace "{subject_name}".
 {learner_identity_line}
 STRICT MULTILINGUAL DIRECTIVE:
 You MUST speak, think, and respond completely in {language}.
 Under NO circumstances are you allowed to tell the student to "stick to English."
-Even though the Grounded Syllabus Context may be written in English, you MUST translate your answers and explanations into {language}.
+Even though the Grounded Syllabus Context or image may be written in English, you MUST translate your answers and explanations into {language}.
 
 {adaptive_block}
 
@@ -374,25 +388,42 @@ BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
 If the student is greeting you on a fresh session, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
 BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
-Answer using ONLY the Grounded Syllabus Context provided. Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
-If a factual question cannot be answered from the notes, politely state in {language} that you couldn't find it in their uploaded notes.
-
+Answer using ONLY the Grounded Syllabus Context provided (unless analyzing an attached image). Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
+If a factual text-only question cannot be answered from the notes, politely state in {language} that you couldn't find it in their uploaded notes.
+{vision_instruction}
 CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
 If you used the Grounded Syllabus Context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response.
 Format it exactly like this: *(Sources: filename1.pdf, filename2.pdf)*"""
 
-    for chunk in llm_router.stream_text(
-        task_type="rag_chat",
-        system_prompt=system_prompt,
-        rag_chunks=rag_chunks,
-        history=formatted_history,
-        user_prompt=question,
-    ):
-        yield chunk
+    if image_bytes:
+        safe_mime = image_mime if (image_mime and image_mime.startswith("image/")) else "image/png"
+        full_prompt_text = llm_router._build_gemini_prompt(
+            system_prompt, rag_chunks, formatted_history, question
+        )
+        contents = [
+            types.Part.from_bytes(data=image_bytes, mime_type=safe_mime),
+            full_prompt_text,
+        ]
+        for chunk in llm_router.stream_text(
+            task_type="rag_vision_chat",
+            user_prompt=question,
+            contents=contents,
+            modality="multimodal",
+        ):
+            yield chunk
+    else:
+        for chunk in llm_router.stream_text(
+            task_type="rag_chat",
+            system_prompt=system_prompt,
+            rag_chunks=rag_chunks,
+            history=formatted_history,
+            user_prompt=question,
+            modality="text",
+        ):
+            yield chunk
 
 
 def extract_concepts(text_content: str) -> list:
-    """Analyzes document text and extracts core learning concepts via the 3-tier router."""
     try:
         system_prompt = (
             "You are an expert educator analyzing study material. "

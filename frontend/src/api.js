@@ -176,11 +176,29 @@ export async function getProactiveNudge(userEmail, subject, language = "English"
   return res.json();
 }
 
-export async function streamVedaChat(userEmail, subject, question, onChunk, language = "English") {
+export async function streamVedaChat(
+  userEmail,
+  subject,
+  question,
+  onChunk,
+  language = "English",
+  imagePayload = null
+) {
+  const body = {
+    user_email: userEmail,
+    subject,
+    question: question || "",
+    language,
+  };
+  if (imagePayload && imagePayload.base64) {
+    body.image_base64 = imagePayload.base64;
+    body.image_mime = imagePayload.mimeType || "image/png";
+  }
+
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ user_email: userEmail, subject, question, language }),
+    body: JSON.stringify(body),
   });
   checkAuthStatus(response);
   if (!response.ok) throw new Error("Chat request failed");

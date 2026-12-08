@@ -36,10 +36,9 @@ class ProviderHealth:
         if self.state == "OPEN":
             if (time.monotonic() - self.opened_at) >= self.cooldown_sec:
                 self.state = "HALF_OPEN"
-                return True  # Allow single probe request
+                return True
             return False
         if self.state == "HALF_OPEN":
-            # Only one probe allowed while HALF_OPEN; block concurrent stampede
             return False
         return True
 
@@ -89,7 +88,6 @@ class VedaLLMRouter:
         latency_ms: float,
         is_success: bool,
     ) -> None:
-        """Fire-and-forget telemetry insert so Supabase I/O never adds latency to LLM responses."""
         def _worker():
             try:
                 supabase = get_supabase()
@@ -126,14 +124,8 @@ class VedaLLMRouter:
         rag_chunks: List[str],
         history: List[Dict[str, str]],
         user_prompt: str,
-        max_chars: int = 16000,  # ~4,000 tokens, safely under Groq's 8,000 TPM ceiling
+        max_chars: int = 16000,
     ) -> List[Dict[str, str]]:
-        """
-        Priority-preserving prompt builder for Groq:
-        1. Keep system_prompt + user_prompt intact.
-        2. Keep top-ranked RAG syllabus chunks intact first.
-        3. Keep only most recent conversation turns within remaining character budget.
-        """
         budget = max_chars - len(system_prompt) - len(user_prompt) - 400
         kept_chunks: List[str] = []
         for chunk in rag_chunks:
@@ -186,7 +178,6 @@ class VedaLLMRouter:
         modality: str = "text",
         json_mode: bool = False,
     ) -> str:
-        """Non-streaming generation with circuit breakers, bounded jitter retries, and 3-tier failover."""
         req_id = uuid.uuid4().hex[:8]
         rag_chunks = rag_chunks or []
         history = history or []
@@ -197,7 +188,7 @@ class VedaLLMRouter:
         active_tiers = [t for t in tiers if self.health[t].allow_request()] or tiers
 
         for tier in active_tiers:
-            max_tries = 2  # At most 1 transient retry per provider
+            max_tries = 2
             for try_idx in range(max_tries):
                 attempts += 1
                 t0 = time.monotonic()
@@ -266,11 +257,12 @@ class VedaLLMRouter:
         system_prompt: str = "",
         rag_chunks: Optional[List[str]] = None,
         history: Optional[List[Dict[str, str]]] = None,
+        contents: Any = None,
+        modality: str = "text",
     ) -> Generator[str, None, None]:
         """
-        SSE-safe streaming generator:
-        - Fails over cleanly if an error happens BEFORE the first token is yielded.
-        - Never stitches conflicting provider streams if an error occurs AFTER streaming starts.
+        SSE-safe streaming generator supporting both text and multimodal (image + text) prompts.
+        Multimodal requests route strictly between Gemini Primary and Gemini Backup.
         """
         req_id = uuid.uuid4().hex[:8]
         rag_chunks = rag_chunks or []
@@ -279,7 +271,7 @@ class VedaLLMRouter:
         failover_reason = "none"
         first_token_emitted = False
 
-        tiers = self._candidate_tiers(modality="text")
+        tiers = self._candidate_tiers(modality=modality)
         active_tiers = [t for t in tiers if self.health[t].allow_request()] or tiers
 
         for tier in active_tiers:
@@ -288,7 +280,9 @@ class VedaLLMRouter:
             try:
                 if tier in ("gemini_primary", "gemini_backup"):
                     client = self.gemini_primary if tier == "gemini_primary" else self.gemini_backup
-                    payload = self._build_gemini_prompt(system_prompt, rag_chunks, history, user_prompt)
+                    payload = contents if contents is not None else self._build_gemini_prompt(
+                        system_prompt, rag_chunks, history, user_prompt
+                    )
                     stream = client.models.generate_content_stream(
                         model=self.gemini_model,
                         contents=payload,
@@ -335,7 +329,7 @@ class VedaLLMRouter:
                         req_id, task_type, tier, failover_reason
                     )
                     self._persist_telemetry(req_id, task_type, tier, attempts, failover_reason, latency_ms, False)
-                    yield "\n\n*(Connection interrupted mid-response. Please click Regenerate to continue.)*"
+                    yield "\n\n*(Connection interrupted mid-response. Please try again.)*"
                     return
 
         logger.error("req=%s task=%s ALL_STREAM_PROVIDERS_FAILED attempts=%d last_reason=%s", req_id, task_type, attempts, failover_reason)
@@ -363,5 +357,4 @@ class VedaLLMRouter:
         return "\n\n".join(parts)
 
 
-# Singleton router instance imported across VEDA's backend services
 llm_router = VedaLLMRouter()

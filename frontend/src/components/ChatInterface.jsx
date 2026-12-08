@@ -40,8 +40,11 @@ import {
   Flame,
   Share2,
   Link2Off,
-  Printer
+  Printer,
+  ImagePlus
 } from 'lucide-react';
+
+const MAX_PASTED_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 const escapeHtml = (str) =>
   String(str || '')
@@ -212,6 +215,10 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // Pasted / Attached Screenshot State
+  const [pastedImage, setPastedImage] = useState(null);
+  const imageInputRef = useRef(null);
+
   const [isQuizOpen, setIsQuizOpen] = useState(false);
   const [quizData, setQuizData] = useState(null);
   const [quizLoading, setQuizLoading] = useState(false);
@@ -261,6 +268,45 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   useEffect(() => { isDashboardOpenRef.current = isDashboardOpen; }, [isDashboardOpen]);
   useEffect(() => { loadingRef.current = loading; }, [loading]);
   useEffect(() => { snoozeRef.current = snoozeCheckIns; }, [snoozeCheckIns]);
+
+  const attachImageFile = (file) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    if (file.size > MAX_PASTED_IMAGE_BYTES) {
+      alert('Image is too large (max 5 MB). Please crop or compress the screenshot.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      setPastedImage({
+        dataUrl,
+        base64,
+        mimeType: file.type || 'image/png',
+        name: file.name || 'screenshot.png'
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        e.preventDefault();
+        const file = item.getAsFile();
+        if (file) attachImageFile(file);
+        return;
+      }
+    }
+  };
+
+  const handleImageFileSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (file) attachImageFile(file);
+    e.target.value = null;
+  };
 
   const stopAudio = () => {
     if (audioRef.current) {
@@ -449,6 +495,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     setWorkspaceNudge(null);
     setNudgeDismissed(false);
     setPendingCheckInCard(null);
+    setPastedImage(null);
     setIsShareModalOpen(false);
     setShareState({ is_shared: false, share_token: null });
     setShareCopied(false);
@@ -703,26 +750,43 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   };
 
   const handleSend = async (overrideText = null) => {
-    const userQ = overrideText || input;
-    if (!userQ.trim() || !activeSubject) return;
+    const rawText = overrideText !== null ? overrideText : input;
+    const attachedImg = overrideText !== null ? null : pastedImage;
+    if ((!rawText.trim() && !attachedImg) || !activeSubject) return;
+
+    const userQ = rawText.trim() || 'Please analyze this screenshot and explain it clearly.';
 
     clearTimers();
     stopAudio();
     setPendingCheckInCard(null);
-    if (!overrideText) setInput('');
+    if (overrideText === null) {
+      setInput('');
+      setPastedImage(null);
+    }
 
     const targetSubject = activeSubject;
-    setMessages((prev) => [...prev, { role: 'user', content: userQ }, { role: 'assistant', content: '' }]);
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: userQ, imagePreview: attachedImg?.dataUrl || null },
+      { role: 'assistant', content: '' }
+    ]);
     setLoading(true);
 
     try {
-      await streamVedaChat(userEmail, targetSubject, userQ, (chunk) => {
-        setMessages((prev) => {
-          const last = { ...prev[prev.length - 1] };
-          last.content += chunk;
-          return [...prev.slice(0, -1), last];
-        });
-      }, language);
+      await streamVedaChat(
+        userEmail,
+        targetSubject,
+        userQ,
+        (chunk) => {
+          setMessages((prev) => {
+            const last = { ...prev[prev.length - 1] };
+            last.content += chunk;
+            return [...prev.slice(0, -1), last];
+          });
+        },
+        language,
+        attachedImg ? { base64: attachedImg.base64, mimeType: attachedImg.mimeType } : null
+      );
 
       const nextCount = messageCountSinceCheckIn + 1;
       setMessageCountSinceCheckIn(nextCount);
@@ -1521,6 +1585,20 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem', maxWidth: '80%' }}>
                     <div className="chat-bubble chat-user" style={{ backgroundColor: chatColor, color: '#ffffff' }}>
+                      {m.imagePreview && (
+                        <img
+                          src={m.imagePreview}
+                          alt="Pasted screenshot"
+                          style={{
+                            maxWidth: '280px',
+                            maxHeight: '200px',
+                            borderRadius: '8px',
+                            marginBottom: '0.5rem',
+                            display: 'block',
+                            border: '1px solid rgba(255,255,255,0.25)'
+                          }}
+                        />
+                      )}
                       {formatMessage(m.content)}
                     </div>
                     <button
@@ -1689,24 +1767,87 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         </div>
       )}
 
-      {/* INPUT BAR */}
-      <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1.5rem 2rem', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
-        <div style={{ display: 'flex', gap: '0.5rem', maxWidth: '800px', margin: '0 auto' }}>
-          <input
-            ref={inputRef}
-            style={{ flex: 1, padding: '1rem 1.25rem', fontSize: '1rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--border)', borderRadius: '8px', outline: 'none' }}
-            value={input}
-            onChange={(e) => {
-              setInput(e.target.value);
-              clearTimers();
-            }}
-            onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-            placeholder="Ask Veda..."
-            disabled={loading}
-          />
-          <button onClick={() => handleSend()} disabled={loading || !input.trim()} className="btn-primary" style={{ width: 'auto', padding: isMobile ? '0 1rem' : '0 1.25rem', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}>
-            <Send size={20} />
-          </button>
+      {/* INPUT BAR WITH CTRL+V SCREENSHOT PASTE & ATTACH */}
+      <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1.25rem 2rem', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
+        <div style={{ maxWidth: '800px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+          {pastedImage && (
+            <div style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.6rem',
+              alignSelf: 'flex-start',
+              background: 'var(--bg-dark)',
+              border: `1px solid ${chatColor}`,
+              borderRadius: '10px',
+              padding: '0.4rem 0.6rem'
+            }}>
+              <img
+                src={pastedImage.dataUrl}
+                alt="Preview"
+                style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '6px' }}
+              />
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-main)' }}>
+                <div style={{ fontWeight: '600' }}>Screenshot attached</div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Ask a question or press Enter</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPastedImage(null)}
+                title="Remove image"
+                style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', padding: '0.25rem', borderRadius: '6px' }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handleImageFileSelect}
+              style={{ display: 'none' }}
+            />
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={loading}
+              title="Attach screenshot or image (or press Ctrl+V in the box)"
+              style={{
+                width: 'auto',
+                padding: '0.85rem',
+                background: 'var(--bg-dark)',
+                border: '1px solid var(--border)',
+                color: pastedImage ? chatColor : 'var(--text-muted)',
+                borderRadius: '8px',
+                cursor: 'pointer'
+              }}
+            >
+              <ImagePlus size={19} />
+            </button>
+            <input
+              ref={inputRef}
+              style={{ flex: 1, padding: '1rem 1.25rem', fontSize: '1rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--border)', borderRadius: '8px', outline: 'none' }}
+              value={input}
+              onChange={(e) => {
+                setInput(e.target.value);
+                clearTimers();
+              }}
+              onPaste={handlePaste}
+              onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+              placeholder="Ask Veda or paste a screenshot (Ctrl+V)..."
+              disabled={loading}
+            />
+            <button
+              onClick={() => handleSend()}
+              disabled={loading || (!input.trim() && !pastedImage)}
+              className="btn-primary"
+              style={{ width: 'auto', padding: isMobile ? '0 1rem' : '0 1.25rem', height: '48px', backgroundColor: chatColor, borderColor: chatColor, color: '#ffffff', cursor: 'pointer' }}
+            >
+              <Send size={20} />
+            </button>
+          </div>
         </div>
       </div>
     </div>
