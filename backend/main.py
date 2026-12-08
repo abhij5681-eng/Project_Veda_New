@@ -1,3 +1,4 @@
+import base64
 import io
 import os
 import re
@@ -89,8 +90,10 @@ class ResetPasswordReq(BaseModel):
 class ChatReq(BaseModel):
     user_email: str
     subject: str
-    question: str
+    question: str = ""
     language: str = "English"
+    image_base64: Optional[str] = None
+    image_mime: Optional[str] = None
 
 
 class ToolReq(BaseModel):
@@ -289,7 +292,6 @@ def verify_otp(req: VerifyOtpReq):
 
 @app.post("/api/auth/forgot-password")
 def forgot_password(req: ForgotPasswordReq):
-    """Sends a 10-minute password-reset OTP to an existing account."""
     email = req.email.strip().lower()
     supabase = get_supabase()
     existing = supabase.table("custom_users").select("email").eq("email", email).execute()
@@ -314,7 +316,6 @@ def forgot_password(req: ForgotPasswordReq):
 
 @app.post("/api/auth/reset-password")
 def reset_password(req: ResetPasswordReq):
-    """Verifies the reset OTP (including expiry) and updates the user's password hash."""
     email = req.email.strip().lower()
     if len(req.new_password) < 6:
         raise HTTPException(status_code=400, detail="New password must be at least 6 characters.")
@@ -392,7 +393,6 @@ def remove_workspace(subject: str, user_email: str, request: Request):
 # --- SHAREABLE WORKSPACE ENDPOINTS ---
 @app.get("/api/share/status")
 def get_share_status(user_email: str, subject: str, request: Request):
-    """Checks whether a workspace currently has an active public share link."""
     authed_email = require_auth_user(request, user_email)
     supabase = get_supabase()
     res = (
@@ -410,7 +410,6 @@ def get_share_status(user_email: str, subject: str, request: Request):
 
 @app.post("/api/share/create")
 def create_share_link(req: ShareWorkspaceReq, request: Request):
-    """Returns existing active share token or mints a fresh token if previously revoked/absent."""
     authed_email = require_auth_user(request, req.user_email)
     supabase = get_supabase()
     existing = (
@@ -423,7 +422,6 @@ def create_share_link(req: ShareWorkspaceReq, request: Request):
     if existing.data and existing.data[0].get("is_active"):
         return {"share_token": existing.data[0]["share_token"], "workspace_id": req.subject, "is_shared": True}
 
-    # Rotate to a fresh token so previously revoked links stay permanently invalid
     token = secrets.token_urlsafe(12)
     supabase.table("shared_workspaces").delete().eq("owner_email", authed_email).eq("workspace_id", req.subject).execute()
     supabase.table("shared_workspaces").insert(
@@ -439,7 +437,6 @@ def create_share_link(req: ShareWorkspaceReq, request: Request):
 
 @app.post("/api/share/revoke")
 def revoke_share_link(req: ShareWorkspaceReq, request: Request):
-    """Disables any active share link for this workspace immediately."""
     authed_email = require_auth_user(request, req.user_email)
     supabase = get_supabase()
     supabase.table("shared_workspaces").update({"is_active": False}).eq("owner_email", authed_email).eq("workspace_id", req.subject).execute()
@@ -448,7 +445,6 @@ def revoke_share_link(req: ShareWorkspaceReq, request: Request):
 
 @app.get("/api/share/{share_token}")
 def get_shared_workspace(share_token: str):
-    """Public read-only metadata, indexed file list, and concepts for a shared workspace."""
     supabase = get_supabase()
     share_res = (
         supabase.table("shared_workspaces")
@@ -502,7 +498,6 @@ def get_shared_workspace(share_token: str):
 
 @app.post("/api/share/chat/stream")
 async def shared_chat_stream(req: SharedChatReq, request: Request):
-    """Public guest RAG stream against a shared workspace without altering owner state."""
     supabase = get_supabase()
     share_res = (
         supabase.table("shared_workspaces")
@@ -535,7 +530,6 @@ async def shared_chat_stream(req: SharedChatReq, request: Request):
 
 @app.post("/api/share/clone")
 def clone_shared_workspace(req: CloneSharedReq, request: Request):
-    """Copies indexed document chunks and concept list from a shared workspace into the recipient's account."""
     target_email = require_auth_user(request, req.target_email)
     supabase = get_supabase()
     share_res = (
@@ -681,7 +675,6 @@ async def upload_file(
 
 @app.get("/api/upload/status")
 def get_upload_status(user_email: str, subject: str, request: Request):
-    """Returns active and recent background ingestion jobs for the workspace."""
     authed_email = require_auth_user(request, user_email)
     supabase = get_supabase()
     res = (
@@ -756,12 +749,39 @@ def update_chat_history(req: UpdateHistoryReq, request: Request):
 @app.post("/api/chat/stream")
 async def chat_stream(req: ChatReq, request: Request):
     authed_email = require_auth_user(request, req.user_email)
+    image_bytes = None
+    image_mime = req.image_mime or "image/png"
+
+    if req.image_base64:
+        raw_b64 = req.image_base64.split(",", 1)[-1].strip()
+        try:
+            image_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid pasted image data.")
+        if len(image_bytes) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Pasted image exceeds the 5 MB limit.")
+
+    effective_question = (req.question or "").strip()
+    if not effective_question and not image_bytes:
+        raise HTTPException(status_code=400, detail="Please enter a question or paste an image.")
+    if not effective_question and image_bytes:
+        effective_question = "Please analyze this screenshot and explain it clearly."
+
     chat_history = load_chat_history(authed_email, req.subject)
-    save_chat_message(authed_email, req.subject, "user", req.question)
+    saved_user_text = f"[Attached Screenshot]\n{effective_question}" if image_bytes else effective_question
+    save_chat_message(authed_email, req.subject, "user", saved_user_text)
 
     async def event_generator():
         full_response = ""
-        for chunk in ask_veda_stream(authed_email, req.question, req.subject, chat_history, req.language):
+        for chunk in ask_veda_stream(
+            authed_email,
+            effective_question,
+            req.subject,
+            chat_history,
+            req.language,
+            image_bytes=image_bytes,
+            image_mime=image_mime,
+        ):
             if await request.is_disconnected():
                 break
             full_response += chunk
@@ -837,7 +857,6 @@ Uploaded Notes ({req.subject}):
 # --- OPERATIONAL TELEMETRY ENDPOINT ---
 @app.get("/api/admin/telemetry")
 def get_router_telemetry(hours: int = 24):
-    """Returns live circuit-breaker states and persistent 24h LLM routing metrics."""
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     supabase = get_supabase()
     res = (
