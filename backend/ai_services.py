@@ -147,7 +147,7 @@ def _build_adaptive_pedagogy_block(profile: dict) -> str:
         return """
 ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
 - No prior quiz performance data exists yet for this workspace.
-- Use BALANCED GUIDED MODE: give clear, well-structured explanations, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
+- Use BALANCED GUIDED MODE: give clear, well-structured explanations strictly grounded in the student's notes or attached screenshot, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
 """
 
     weak_str = ", ".join(profile["weak"]) if profile["weak"] else "None"
@@ -309,7 +309,7 @@ def ask_veda_stream(
     image_bytes: Optional[bytes] = None,
     image_mime: Optional[str] = None,
 ):
-    """Main RAG chat stream supporting text, pasted screenshots, and follow-ups with 3-tier failover."""
+    """Main RAG chat stream supporting text, pasted screenshots, and strict notes-only grounding."""
     supabase = get_supabase()
     rag_chunks = []
 
@@ -339,7 +339,7 @@ def ask_veda_stream(
         if msg.get("content")
     ]
 
-    # Only block if there are NO notes, NO pasted image, AND NO prior conversation to continue
+    # Block immediately if there are NO notes, NO pasted image, AND NO prior conversation
     if not rag_chunks and not image_bytes and not formatted_history:
         yield (
             f"I don't have any study materials uploaded in **{subject_name}** yet. "
@@ -382,9 +382,10 @@ The student has pasted or attached an image/screenshot directly in chat.
 """
     elif not rag_chunks and formatted_history:
         vision_instruction = f"""
-BEHAVIOR 3: CONTINUING A SCREENSHOT / CHAT DISCUSSION WITHOUT SIDEBAR NOTES
-- No permanent study files are uploaded in the sidebar for "{subject_name}" yet, so continue the conversation naturally in {language} using the Recent Conversation context (such as the screenshot or diagram you just analyzed).
-- Do NOT say you have no notes. Answer their follow-up clearly, and if they ask for a full study guide or quiz later, gently remind them to upload their notes in the left sidebar's Knowledge Base.
+BEHAVIOR 3: STRICT SCREENSHOT-ONLY SCOPE LOCK (NO SIDEBAR NOTES UPLOADED)
+- No study files are uploaded in the sidebar for "{subject_name}" yet.
+- You may ONLY answer follow-up questions that are DIRECTLY about the screenshot or specific topic already discussed in Recent Conversation.
+- STRICT REFUSAL RULE: If the student asks an unrelated general-knowledge or out-of-scope question (anything NOT present in the pasted screenshot or Recent Conversation), DO NOT answer it using outside knowledge. Politely state in {language} that you can only answer questions from their uploaded notes or pasted screenshots, and remind them to upload notes for that topic in the left sidebar's Knowledge Base.
 """
 
     system_prompt = f"""You are Veda, an experienced, warm, and adaptive human-like AI tutor for the subject workspace "{subject_name}".
@@ -399,9 +400,10 @@ Even though the Grounded Syllabus Context or image may be written in English, yo
 BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
 If the student is greeting you on a fresh session, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
-BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
-When Grounded Syllabus Context is provided, answer using ONLY the Grounded Syllabus Context (or the attached image / recent screenshot discussion). Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
-If Grounded Syllabus Context IS present and a factual question is completely outside those notes, politely state in {language} that you couldn't find it in their uploaded notes.
+BEHAVIOR 2: STRICT NOTES-ONLY GROUNDING (ZERO OUTSIDE KNOWLEDGE)
+- NEVER answer factual or academic questions from general outside knowledge.
+- Answer ONLY using the Grounded Syllabus Context provided, the currently attached screenshot, or a direct follow-up to a screenshot already discussed in Recent Conversation.
+- If a question is outside the Grounded Syllabus Context (or outside the pasted screenshot when no notes are uploaded), politely refuse in {language} and tell the student to upload relevant notes in the left sidebar's Knowledge Base.
 {vision_instruction}
 CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
 If you used the Grounded Syllabus Context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response.
