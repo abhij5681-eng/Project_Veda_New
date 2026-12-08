@@ -147,7 +147,7 @@ def _build_adaptive_pedagogy_block(profile: dict) -> str:
         return """
 ADAPTIVE PEDAGOGY PROFILE (BASELINE / NEW LEARNER):
 - No prior quiz performance data exists yet for this workspace.
-- Use BALANCED GUIDED MODE: give clear, well-structured explanations grounded strictly in the notes, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
+- Use BALANCED GUIDED MODE: give clear, well-structured explanations, establish foundational intuition first, and end with one helpful next-step suggestion or gentle comprehension question.
 """
 
     weak_str = ", ".join(profile["weak"]) if profile["weak"] else "None"
@@ -168,7 +168,7 @@ ADAPTIVE TEACHING RULES:
 2. If the student's question touches a concept DUE FOR SPACED-REPETITION REVIEW, give a crisp, high-yield explanation and end with a quick active-recall check question to reinforce long-term retention.
 3. If the student's question touches any STRONG concept (not due for decay review), switch to MASTERY / SOCRATIC MODE for that concept: skip basic textbook definitions, focus on edge cases, system trade-offs, or deeper connections present in the notes, and pose an applied follow-up challenge.
 4. If a question compares a Weak concept and a Strong concept, scaffold the Weak part while keeping the Strong part concise.
-5. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context (or the student's attached screenshot if one is provided).
+5. STRICT RAG GROUNDING: Adapt ONLY your pedagogical depth, pacing, and follow-up style. Every factual claim, rule, and example MUST come strictly from the Grounded Syllabus Context (or the student's attached screenshot / ongoing screenshot discussion).
 """
 
 
@@ -309,7 +309,7 @@ def ask_veda_stream(
     image_bytes: Optional[bytes] = None,
     image_mime: Optional[str] = None,
 ):
-    """Main RAG chat stream supporting text and pasted screenshots with 3-tier failover."""
+    """Main RAG chat stream supporting text, pasted screenshots, and follow-ups with 3-tier failover."""
     supabase = get_supabase()
     rag_chunks = []
 
@@ -333,15 +333,20 @@ def ask_veda_stream(
         except Exception as e:
             print(f"RAG retrieval warning: {e}")
 
-    if not rag_chunks and not image_bytes:
-        yield f"I don't have any notes on '{subject_name}' in your personal records to answer this yet."
-        return
-
     formatted_history = [
         {"role": msg.get("role", "user"), "content": msg.get("content", "")}
         for msg in (chat_history or [])[-6:]
         if msg.get("content")
     ]
+
+    # Only block if there are NO notes, NO pasted image, AND NO prior conversation to continue
+    if not rag_chunks and not image_bytes and not formatted_history:
+        yield (
+            f"I don't have any study materials uploaded in **{subject_name}** yet. "
+            "Upload your notes, PDFs, slides, or images in the **Knowledge Base** panel on the left sidebar "
+            "(or paste a screenshot directly here with `Ctrl+V`) so we can start studying!"
+        )
+        return
 
     display_name = "" if is_guest else _get_user_display_name(user_email)
     is_first_turn = len(formatted_history) == 0
@@ -367,13 +372,20 @@ def ask_veda_stream(
 
     vision_instruction = ""
     if image_bytes:
-        vision_instruction = """
+        vision_instruction = f"""
 BEHAVIOR 3: ATTACHED SCREENSHOT / IMAGE ANALYSIS
 The student has pasted or attached an image/screenshot directly in chat.
 - Carefully inspect all text, equations, code, errors, diagrams, or questions shown in the image.
 - Explain, debug, or solve what is shown in the image clearly and step-by-step in {language}.
 - If relevant Grounded Syllabus Context is also provided, connect your explanation to their uploaded notes and cite those source files at the end.
-""".format(language=language)
+- If no files are uploaded in the sidebar yet, briefly add a 1-line tip at the end letting them know they can upload study files in the left sidebar to unlock Quizzes, Study Guides, and Mastery Tracking.
+"""
+    elif not rag_chunks and formatted_history:
+        vision_instruction = f"""
+BEHAVIOR 3: CONTINUING A SCREENSHOT / CHAT DISCUSSION WITHOUT SIDEBAR NOTES
+- No permanent study files are uploaded in the sidebar for "{subject_name}" yet, so continue the conversation naturally in {language} using the Recent Conversation context (such as the screenshot or diagram you just analyzed).
+- Do NOT say you have no notes. Answer their follow-up clearly, and if they ask for a full study guide or quiz later, gently remind them to upload their notes in the left sidebar's Knowledge Base.
+"""
 
     system_prompt = f"""You are Veda, an experienced, warm, and adaptive human-like AI tutor for the subject workspace "{subject_name}".
 {learner_identity_line}
@@ -388,8 +400,8 @@ BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
 If the student is greeting you on a fresh session, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
 BEHAVIOR 2: ACADEMIC INSTRUCTION & QUIZ EVALUATION
-Answer using ONLY the Grounded Syllabus Context provided (unless analyzing an attached image). Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
-If a factual text-only question cannot be answered from the notes, politely state in {language} that you couldn't find it in their uploaded notes.
+When Grounded Syllabus Context is provided, answer using ONLY the Grounded Syllabus Context (or the attached image / recent screenshot discussion). Adapt your explanation depth according to the Adaptive Pedagogy Profile above.
+If Grounded Syllabus Context IS present and a factual question is completely outside those notes, politely state in {language} that you couldn't find it in their uploaded notes.
 {vision_instruction}
 CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
 If you used the Grounded Syllabus Context to answer an academic question, you MUST list the specific source file(s) you actually used at the very end of your response.
