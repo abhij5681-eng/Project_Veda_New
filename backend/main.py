@@ -3,7 +3,7 @@ import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -14,15 +14,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import edge_tts
 
+from security import create_access_token, require_auth_user
 from ingestion_worker import run_background_ingestion
 from llm_router import llm_router
 from db_services import (
     delete_workspace,
-    process_pdf,
-    process_raw_text,
-    get_embedding,
     get_supabase,
-    upload_to_supabase_storage,
     get_inventory,
     load_chat_history,
     save_chat_message,
@@ -33,12 +30,11 @@ from auth_services import hash_password, verify_password, generate_otp, send_otp
 from ai_services import (
     ask_veda_stream,
     generate_with_failover_stream,
-    extract_concepts,
     get_learner_mastery_profile,
     build_proactive_workspace_nudge,
 )
 from quiz_services import router as quiz_router
-from document_parser import extract_text_from_upload, SUPPORTED_EXTENSIONS
+from document_parser import SUPPORTED_EXTENSIONS
 
 app = FastAPI(title="Project Veda API")
 
@@ -78,6 +74,16 @@ class VerifyOtpReq(BaseModel):
     email: str
     otp: str
     password: str
+
+
+class ForgotPasswordReq(BaseModel):
+    email: str
+
+
+class ResetPasswordReq(BaseModel):
+    email: str
+    otp: str
+    new_password: str
 
 
 class ChatReq(BaseModel):
@@ -124,6 +130,11 @@ class SharedChatReq(BaseModel):
     history: Optional[list] = []
 
 
+class CloneSharedReq(BaseModel):
+    share_token: str
+    target_email: str
+
+
 TTS_VOICE_MAP = {
     "English": "en-IN-NeerjaNeural",
     "Spanish": "es-ES-ElviraNeural",
@@ -146,10 +157,20 @@ TTS_VOICE_MAP = {
 }
 
 
+def _is_otp_expired(expires_at_str: Optional[str]) -> bool:
+    if not expires_at_str:
+        return False
+    try:
+        dt = datetime.fromisoformat(expires_at_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) > dt
+    except Exception:
+        return False
+
+
 def _clean_text_for_tts(raw_text: str) -> str:
-    # 1. Remove source citations like *(Sources: file.pdf)*
     text = re.sub(r"\*\(Sources?:.*?\)\*", "", raw_text, flags=re.IGNORECASE)
-    # 2. Convert LaTeX math symbols & Unicode arrows into natural spoken words
     symbol_replacements = [
         (r"\$\\rightarrow\$|\\rightarrow|→", " to "),
         (r"\$\\leftarrow\$|\\leftarrow|←", " from "),
@@ -162,13 +183,9 @@ def _clean_text_for_tts(raw_text: str) -> str:
     ]
     for pattern, spoken in symbol_replacements:
         text = re.sub(pattern, spoken, text)
-    # 3. Remove horizontal divider lines (--- or ***)
     text = re.sub(r"^\s*[-*_]{3,}\s*$", "", text, flags=re.MULTILINE)
-    # 4. Strip Markdown formatting symbols (*, #, _, `, ~) and leftover $
     text = re.sub(r"[*#_`~$]+", "", text)
-    # 5. Turn bullet prefixes into clean sentences
     text = re.sub(r"^\s*[-•◦]\s+", "", text, flags=re.MULTILINE)
-    # 6. Collapse extra spaces and ensure natural sentence pauses
     lines = []
     for line in text.splitlines():
         line = re.sub(r"\s+", " ", line).strip()
@@ -181,7 +198,8 @@ def _clean_text_for_tts(raw_text: str) -> str:
 
 
 @app.post("/api/tts")
-async def text_to_speech(req: TtsReq):
+async def text_to_speech(req: TtsReq, request: Request):
+    require_auth_user(request)
     clean_text = _clean_text_for_tts(req.text)
     if not clean_text:
         raise HTTPException(status_code=400, detail="No readable text provided.")
@@ -203,17 +221,22 @@ async def text_to_speech(req: TtsReq):
 # --- AUTH ENDPOINTS ---
 @app.post("/api/auth/login")
 def login(req: LoginReq):
+    email = req.email.strip().lower()
     supabase = get_supabase()
-    res = supabase.table("custom_users").select("*").eq("email", req.email).execute()
+    res = supabase.table("custom_users").select("*").eq("email", email).execute()
     if res.data and verify_password(req.password, res.data[0]["password_hash"]):
-        return {"status": "success", "user_email": req.email}
+        token = create_access_token(email)
+        return {"status": "success", "user_email": email, "access_token": token}
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
 
 @app.post("/api/auth/send-otp")
 def request_otp(req: SignupReq):
+    email = req.email.strip().lower()
+    if len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
     supabase = get_supabase()
-    existing = supabase.table("custom_users").select("email").eq("email", req.email).execute()
+    existing = supabase.table("custom_users").select("email").eq("email", email).execute()
     if existing.data:
         raise HTTPException(status_code=400, detail="Account already exists")
 
@@ -222,43 +245,110 @@ def request_otp(req: SignupReq):
 
     supabase.table("otp_requests").upsert(
         {
-            "email": req.email,
+            "email": email,
             "otp_code": otp,
             "expires_at": expires,
         }
     ).execute()
 
-    if send_otp_email(req.email, otp):
+    if send_otp_email(email, otp):
         return {"message": "OTP sent successfully"}
     raise HTTPException(status_code=500, detail="Failed to send OTP")
 
 
 @app.post("/api/auth/verify-otp")
 def verify_otp(req: VerifyOtpReq):
+    email = req.email.strip().lower()
+    if len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
     supabase = get_supabase()
     otp_res = (
         supabase.table("otp_requests")
         .select("*")
-        .eq("email", req.email)
-        .eq("otp_code", req.otp)
+        .eq("email", email)
+        .eq("otp_code", req.otp.strip())
         .execute()
     )
-    if otp_res.data:
-        hashed_pw = hash_password(req.password)
-        supabase.table("custom_users").insert({"email": req.email, "password_hash": hashed_pw}).execute()
-        supabase.table("otp_requests").delete().eq("email", req.email).execute()
-        return {"status": "success", "message": "Account created!"}
-    raise HTTPException(status_code=400, detail="Invalid OTP code")
+    if not otp_res.data:
+        raise HTTPException(status_code=400, detail="Invalid OTP code")
+
+    if _is_otp_expired(otp_res.data[0].get("expires_at")):
+        supabase.table("otp_requests").delete().eq("email", email).execute()
+        raise HTTPException(status_code=400, detail="OTP code has expired. Please request a new one.")
+
+    existing = supabase.table("custom_users").select("email").eq("email", email).execute()
+    if existing.data:
+        supabase.table("otp_requests").delete().eq("email", email).execute()
+        raise HTTPException(status_code=400, detail="Account already exists")
+
+    hashed_pw = hash_password(req.password)
+    supabase.table("custom_users").insert({"email": email, "password_hash": hashed_pw}).execute()
+    supabase.table("otp_requests").delete().eq("email", email).execute()
+    return {"status": "success", "message": "Account created!"}
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(req: ForgotPasswordReq):
+    """Sends a 10-minute password-reset OTP to an existing account."""
+    email = req.email.strip().lower()
+    supabase = get_supabase()
+    existing = supabase.table("custom_users").select("email").eq("email", email).execute()
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="No account found with that email address.")
+
+    otp = generate_otp()
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+
+    supabase.table("otp_requests").upsert(
+        {
+            "email": email,
+            "otp_code": otp,
+            "expires_at": expires,
+        }
+    ).execute()
+
+    if send_otp_email(email, otp):
+        return {"status": "success", "message": "Password reset code sent to your email."}
+    raise HTTPException(status_code=500, detail="Failed to send password reset code.")
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(req: ResetPasswordReq):
+    """Verifies the reset OTP (including expiry) and updates the user's password hash."""
+    email = req.email.strip().lower()
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters.")
+
+    supabase = get_supabase()
+    otp_res = (
+        supabase.table("otp_requests")
+        .select("*")
+        .eq("email", email)
+        .eq("otp_code", req.otp.strip())
+        .execute()
+    )
+    if not otp_res.data:
+        raise HTTPException(status_code=400, detail="Invalid OTP code.")
+
+    if _is_otp_expired(otp_res.data[0].get("expires_at")):
+        supabase.table("otp_requests").delete().eq("email", email).execute()
+        raise HTTPException(status_code=400, detail="OTP code has expired. Please request a new one.")
+
+    hashed_pw = hash_password(req.new_password)
+    supabase.table("custom_users").update({"password_hash": hashed_pw}).eq("email", email).execute()
+    supabase.table("otp_requests").delete().eq("email", email).execute()
+    return {"status": "success", "message": "Password updated! You can now log in."}
 
 
 # --- PREFERENCES ENDPOINTS ---
 @app.post("/api/user/preferences")
-def update_preferences(req: PreferencesReq):
+def update_preferences(req: PreferencesReq, request: Request):
+    email = require_auth_user(request, req.email)
     supabase = get_supabase()
     clean_name = (req.display_name or "").strip()[:60]
     supabase.table("user_preferences").upsert(
         {
-            "email": req.email,
+            "email": email,
             "chat_color": req.chat_color,
             "language": req.language,
             "display_name": clean_name,
@@ -268,9 +358,10 @@ def update_preferences(req: PreferencesReq):
 
 
 @app.get("/api/user/preferences/{email}")
-def get_preferences(email: str):
+def get_preferences(email: str, request: Request):
+    authed_email = require_auth_user(request, email)
     supabase = get_supabase()
-    res = supabase.table("user_preferences").select("*").eq("email", email).execute()
+    res = supabase.table("user_preferences").select("*").eq("email", authed_email).execute()
     if res.data:
         return res.data[0]
     return {"chat_color": "#6366f1", "language": "English", "display_name": ""}
@@ -278,56 +369,86 @@ def get_preferences(email: str):
 
 # --- WORKSPACE & ASYNC INGESTION ENDPOINTS ---
 @app.get("/api/inventory/{user_email}")
-def fetch_inventory(user_email: str):
-    return get_inventory(user_email)
+def fetch_inventory(user_email: str, request: Request):
+    authed_email = require_auth_user(request, user_email)
+    return get_inventory(authed_email)
 
 
 @app.delete("/api/workspace")
-def remove_workspace(subject: str, user_email: str):
-    delete_workspace(subject, user_email)
+def remove_workspace(subject: str, user_email: str, request: Request):
+    authed_email = require_auth_user(request, user_email)
+    delete_workspace(subject, authed_email)
     try:
         supabase = get_supabase()
-        supabase.table("concept_mastery").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
-        supabase.table("quiz_sessions").delete().eq("user_id", user_email).eq("workspace_id", subject).execute()
-        supabase.table("document_jobs").delete().eq("user_email", user_email).eq("workspace_id", subject).execute()
-        supabase.table("shared_workspaces").delete().eq("owner_email", user_email).eq("workspace_id", subject).execute()
+        supabase.table("concept_mastery").delete().eq("user_email", authed_email).eq("workspace_id", subject).execute()
+        supabase.table("quiz_sessions").delete().eq("user_id", authed_email).eq("workspace_id", subject).execute()
+        supabase.table("document_jobs").delete().eq("user_email", authed_email).eq("workspace_id", subject).execute()
+        supabase.table("shared_workspaces").delete().eq("owner_email", authed_email).eq("workspace_id", subject).execute()
     except Exception as e:
         print(f"Warning: Secondary workspace cleanup error: {e}")
     return {"status": "workspace deleted"}
 
 
 # --- SHAREABLE WORKSPACE ENDPOINTS ---
-@app.post("/api/share/create")
-def create_share_link(req: ShareWorkspaceReq):
-    """Generates or returns an existing read-only share token for a workspace."""
+@app.get("/api/share/status")
+def get_share_status(user_email: str, subject: str, request: Request):
+    """Checks whether a workspace currently has an active public share link."""
+    authed_email = require_auth_user(request, user_email)
     supabase = get_supabase()
-    existing = (
+    res = (
         supabase.table("shared_workspaces")
-        .select("share_token")
-        .eq("owner_email", req.user_email)
-        .eq("workspace_id", req.subject)
+        .select("share_token, is_active")
+        .eq("owner_email", authed_email)
+        .eq("workspace_id", subject)
         .eq("is_active", True)
         .execute()
     )
-    if existing.data:
-        return {"share_token": existing.data[0]["share_token"], "workspace_id": req.subject}
+    if res.data:
+        return {"is_shared": True, "share_token": res.data[0]["share_token"]}
+    return {"is_shared": False, "share_token": None}
 
+
+@app.post("/api/share/create")
+def create_share_link(req: ShareWorkspaceReq, request: Request):
+    """Returns existing active share token or mints a fresh token if previously revoked/absent."""
+    authed_email = require_auth_user(request, req.user_email)
+    supabase = get_supabase()
+    existing = (
+        supabase.table("shared_workspaces")
+        .select("share_token, is_active")
+        .eq("owner_email", authed_email)
+        .eq("workspace_id", req.subject)
+        .execute()
+    )
+    if existing.data and existing.data[0].get("is_active"):
+        return {"share_token": existing.data[0]["share_token"], "workspace_id": req.subject, "is_shared": True}
+
+    # Rotate to a fresh token so previously revoked links stay permanently invalid
     token = secrets.token_urlsafe(12)
-    supabase.table("shared_workspaces").upsert(
+    supabase.table("shared_workspaces").delete().eq("owner_email", authed_email).eq("workspace_id", req.subject).execute()
+    supabase.table("shared_workspaces").insert(
         {
             "share_token": token,
-            "owner_email": req.user_email,
+            "owner_email": authed_email,
             "workspace_id": req.subject,
             "is_active": True,
-        },
-        on_conflict="owner_email,workspace_id",
+        }
     ).execute()
-    return {"share_token": token, "workspace_id": req.subject}
+    return {"share_token": token, "workspace_id": req.subject, "is_shared": True}
+
+
+@app.post("/api/share/revoke")
+def revoke_share_link(req: ShareWorkspaceReq, request: Request):
+    """Disables any active share link for this workspace immediately."""
+    authed_email = require_auth_user(request, req.user_email)
+    supabase = get_supabase()
+    supabase.table("shared_workspaces").update({"is_active": False}).eq("owner_email", authed_email).eq("workspace_id", req.subject).execute()
+    return {"status": "revoked", "is_shared": False}
 
 
 @app.get("/api/share/{share_token}")
 def get_shared_workspace(share_token: str):
-    """Fetches public read-only metadata, indexed file list, and concepts for a shared workspace."""
+    """Public read-only metadata, indexed file list, and concepts for a shared workspace."""
     supabase = get_supabase()
     share_res = (
         supabase.table("shared_workspaces")
@@ -337,7 +458,7 @@ def get_shared_workspace(share_token: str):
         .execute()
     )
     if not share_res.data:
-        raise HTTPException(status_code=404, detail="Shared workspace not found or link expired.")
+        raise HTTPException(status_code=404, detail="Shared workspace not found or link was revoked.")
 
     meta = share_res.data[0]
     owner_email = meta["owner_email"]
@@ -381,7 +502,7 @@ def get_shared_workspace(share_token: str):
 
 @app.post("/api/share/chat/stream")
 async def shared_chat_stream(req: SharedChatReq, request: Request):
-    """Streams RAG responses against a shared workspace without altering the owner's chat history or mastery."""
+    """Public guest RAG stream against a shared workspace without altering owner state."""
     supabase = get_supabase()
     share_res = (
         supabase.table("shared_workspaces")
@@ -391,7 +512,7 @@ async def shared_chat_stream(req: SharedChatReq, request: Request):
         .execute()
     )
     if not share_res.data:
-        raise HTTPException(status_code=404, detail="Shared workspace not found.")
+        raise HTTPException(status_code=404, detail="Shared workspace not found or link was revoked.")
 
     owner_email = share_res.data[0]["owner_email"]
     workspace_id = share_res.data[0]["workspace_id"]
@@ -411,14 +532,11 @@ async def shared_chat_stream(req: SharedChatReq, request: Request):
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 
-class CloneSharedReq(BaseModel):
-    share_token: str
-    target_email: str
-
 
 @app.post("/api/share/clone")
-def clone_shared_workspace(req: CloneSharedReq):
+def clone_shared_workspace(req: CloneSharedReq, request: Request):
     """Copies indexed document chunks and concept list from a shared workspace into the recipient's account."""
+    target_email = require_auth_user(request, req.target_email)
     supabase = get_supabase()
     share_res = (
         supabase.table("shared_workspaces")
@@ -428,16 +546,15 @@ def clone_shared_workspace(req: CloneSharedReq):
         .execute()
     )
     if not share_res.data:
-        raise HTTPException(status_code=404, detail="Shared workspace not found.")
+        raise HTTPException(status_code=404, detail="Shared workspace not found or link was revoked.")
 
     owner_email = share_res.data[0]["owner_email"]
     workspace_id = share_res.data[0]["workspace_id"]
-    target_subject = workspace_id if owner_email == req.target_email else f"{workspace_id} (Shared)"
+    target_subject = workspace_id if owner_email == target_email else f"{workspace_id} (Shared)"
 
-    if owner_email == req.target_email:
+    if owner_email == target_email:
         return {"status": "success", "subject": workspace_id}
 
-    # 1. Copy indexed chunks + existing embeddings directly (zero re-embedding cost)
     docs_res = (
         supabase.table("veda_documents")
         .select("source, content, embedding")
@@ -447,10 +564,10 @@ def clone_shared_workspace(req: CloneSharedReq):
     )
     docs = docs_res.data or []
     if docs:
-        supabase.table("veda_documents").delete().eq("user_email", req.target_email).eq("subject", target_subject).execute()
+        supabase.table("veda_documents").delete().eq("user_email", target_email).eq("subject", target_subject).execute()
         cloned_docs = [
             {
-                "user_email": req.target_email,
+                "user_email": target_email,
                 "subject": target_subject,
                 "source": d["source"],
                 "content": d["content"],
@@ -461,7 +578,6 @@ def clone_shared_workspace(req: CloneSharedReq):
         for i in range(0, len(cloned_docs), 20):
             supabase.table("veda_documents").insert(cloned_docs[i : i + 20]).execute()
 
-    # 2. Copy syllabus concepts with fresh SM-2 defaults
     concepts_res = (
         supabase.table("concept_mastery")
         .select("concept_name")
@@ -472,7 +588,7 @@ def clone_shared_workspace(req: CloneSharedReq):
     now_iso = datetime.now(timezone.utc).isoformat()
     concept_rows = [
         {
-            "user_email": req.target_email,
+            "user_email": target_email,
             "workspace_id": target_subject,
             "concept_name": c["concept_name"],
             "status": "Untested",
@@ -496,13 +612,16 @@ def clone_shared_workspace(req: CloneSharedReq):
 
     return {"status": "success", "subject": target_subject}
 
+
 @app.post("/api/upload", status_code=202)
 async def upload_file(
+    request: Request,
     background_tasks: BackgroundTasks,
     user_email: str = Form(...),
     subject: str = Form(...),
     file: UploadFile = File(...),
 ):
+    authed_email = require_auth_user(request, user_email)
     ext = os.path.splitext(file.filename.lower())[1]
     if ext not in SUPPORTED_EXTENSIONS:
         return {
@@ -521,7 +640,7 @@ async def upload_file(
             supabase.table("document_jobs")
             .upsert(
                 {
-                    "user_email": user_email,
+                    "user_email": authed_email,
                     "workspace_id": subject,
                     "filename": file.filename,
                     "status": "queued",
@@ -539,7 +658,7 @@ async def upload_file(
         background_tasks.add_task(
             run_background_ingestion,
             job_id=job_id,
-            user_email=user_email,
+            user_email=authed_email,
             subject=subject,
             filename=file.filename,
             content_type=file.content_type or "",
@@ -561,13 +680,14 @@ async def upload_file(
 
 
 @app.get("/api/upload/status")
-def get_upload_status(user_email: str, subject: str):
+def get_upload_status(user_email: str, subject: str, request: Request):
     """Returns active and recent background ingestion jobs for the workspace."""
+    authed_email = require_auth_user(request, user_email)
     supabase = get_supabase()
     res = (
         supabase.table("document_jobs")
         .select("id, filename, status, total_chunks, processed_chunks, error_message, updated_at")
-        .eq("user_email", user_email)
+        .eq("user_email", authed_email)
         .eq("workspace_id", subject)
         .order("updated_at", desc=True)
         .execute()
@@ -580,13 +700,15 @@ async def delete_document(
     filename: str,
     subject: str,
     user_email: str,
+    request: Request,
 ):
+    authed_email = require_auth_user(request, user_email)
     try:
         supabase = get_supabase()
-        file_path = f"{user_email}/{subject}/{filename}"
+        file_path = f"{authed_email}/{subject}/{filename}"
         supabase.storage.from_("veda_pdfs").remove([file_path])
-        delete_file(user_email, subject, filename)
-        supabase.table("document_jobs").delete().eq("user_email", user_email).eq("workspace_id", subject).eq("filename", filename).execute()
+        delete_file(authed_email, subject, filename)
+        supabase.table("document_jobs").delete().eq("user_email", authed_email).eq("workspace_id", subject).eq("filename", filename).execute()
         return {"message": f"Successfully deleted {filename} from storage and memory"}
     except Exception as e:
         print(f"Delete error: {e}")
@@ -595,25 +717,28 @@ async def delete_document(
 
 # --- CHAT, PROACTIVE NUDGE & ADAPTIVE TEACHER TOOLS ENDPOINTS ---
 @app.get("/api/chat/history")
-def get_chat_history(user_email: str, subject: str):
-    return load_chat_history(user_email, subject)
+def get_chat_history(user_email: str, subject: str, request: Request):
+    authed_email = require_auth_user(request, user_email)
+    return load_chat_history(authed_email, subject)
 
 
 @app.get("/api/chat/nudge")
-def get_proactive_nudge(user_email: str, subject: str, language: str = "English"):
-    return build_proactive_workspace_nudge(user_email, subject, language)
+def get_proactive_nudge(user_email: str, subject: str, request: Request, language: str = "English"):
+    authed_email = require_auth_user(request, user_email)
+    return build_proactive_workspace_nudge(authed_email, subject, language)
 
 
 @app.put("/api/chat/history")
-def update_chat_history(req: UpdateHistoryReq):
+def update_chat_history(req: UpdateHistoryReq, request: Request):
+    authed_email = require_auth_user(request, req.user_email)
     supabase = get_supabase()
     try:
-        supabase.table("chat_history").delete().eq("email", req.user_email).eq("subject", req.subject).execute()
+        supabase.table("chat_history").delete().eq("email", authed_email).eq("subject", req.subject).execute()
 
         if req.messages:
             new_rows = [
                 {
-                    "email": req.user_email,
+                    "email": authed_email,
                     "subject": req.subject,
                     "role": msg["role"],
                     "content": msg["content"],
@@ -630,25 +755,27 @@ def update_chat_history(req: UpdateHistoryReq):
 
 @app.post("/api/chat/stream")
 async def chat_stream(req: ChatReq, request: Request):
-    chat_history = load_chat_history(req.user_email, req.subject)
-    save_chat_message(req.user_email, req.subject, "user", req.question)
+    authed_email = require_auth_user(request, req.user_email)
+    chat_history = load_chat_history(authed_email, req.subject)
+    save_chat_message(authed_email, req.subject, "user", req.question)
 
     async def event_generator():
         full_response = ""
-        for chunk in ask_veda_stream(req.user_email, req.question, req.subject, chat_history, req.language):
+        for chunk in ask_veda_stream(authed_email, req.question, req.subject, chat_history, req.language):
             if await request.is_disconnected():
                 break
             full_response += chunk
             yield chunk
         if full_response.strip():
-            save_chat_message(req.user_email, req.subject, "assistant", full_response)
+            save_chat_message(authed_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 
 
 @app.post("/api/tools/generate")
 async def generate_tool(req: ToolReq, request: Request):
-    subject_text = get_subject_text(req.subject, req.user_email)
+    authed_email = require_auth_user(request, req.user_email)
+    subject_text = get_subject_text(req.subject, authed_email)
     if not subject_text:
         raise HTTPException(status_code=400, detail="No content available for this workspace.")
 
@@ -664,7 +791,7 @@ async def generate_tool(req: ToolReq, request: Request):
         Notes:
         {subject_text[:30000]}"""
     else:
-        profile = get_learner_mastery_profile(req.user_email, req.subject)
+        profile = get_learner_mastery_profile(authed_email, req.subject)
         weak_list = ", ".join(profile["weak"]) if profile["weak"] else "None"
         mod_list = ", ".join(profile["moderate"]) if profile["moderate"] else "None"
         untested_list = ", ".join(profile["untested"]) if profile["untested"] else "None"
@@ -702,7 +829,7 @@ Uploaded Notes ({req.subject}):
             full_response += chunk
             yield chunk
         if full_response.strip():
-            save_chat_message(req.user_email, req.subject, "assistant", full_response)
+            save_chat_message(authed_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 

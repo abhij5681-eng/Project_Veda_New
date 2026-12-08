@@ -1,33 +1,118 @@
 import { createClient } from '@supabase/supabase-js';
 
-// Initialize Supabase client for preferences sync
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-// Your working Render Backend API Base
 const API_BASE = "https://project-veda-new.onrender.com/api";
-
 const ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
+
+export function getAuthToken() {
+  return localStorage.getItem('veda_token') || '';
+}
+
+export function setAuthToken(token) {
+  if (token) {
+    localStorage.setItem('veda_token', token);
+  }
+}
+
+export function clearAuthToken() {
+  localStorage.removeItem('veda_token');
+}
+
+function authHeaders(extra = {}) {
+  const token = getAuthToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
+}
+
+function checkAuthStatus(res) {
+  if (res.status === 401) {
+    clearAuthToken();
+    window.dispatchEvent(new Event('veda-auth-expired'));
+  }
+}
 
 export async function loginUser(email, password) {
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
   });
   if (!res.ok) throw new Error("Login failed");
+  const data = await res.json();
+  if (data.access_token) {
+    setAuthToken(data.access_token);
+  }
+  return data;
+}
+
+export async function requestOtp(email, password) {
+  const res = await fetch(`${API_BASE}/auth/send-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to send OTP");
+  }
+  return res.json();
+}
+
+export async function verifyOtp(email, otp, password) {
+  const res = await fetch(`${API_BASE}/auth/verify-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email.trim().toLowerCase(), otp: otp.trim(), password }),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to verify OTP");
+  }
+  return res.json();
+}
+
+export async function requestPasswordResetOtp(email) {
+  const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email.trim().toLowerCase() }),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to send reset code");
+  }
+  return res.json();
+}
+
+export async function resetPasswordWithOtp(email, otp, newPassword) {
+  const res = await fetch(`${API_BASE}/auth/reset-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+      otp: otp.trim(),
+      new_password: newPassword
+    }),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to reset password");
+  }
   return res.json();
 }
 
 export async function getInventory(userEmail) {
-  const res = await fetch(`${API_BASE}/inventory/${userEmail}`, {
-    headers: {
+  const res = await fetch(`${API_BASE}/inventory/${encodeURIComponent(userEmail)}`, {
+    headers: authHeaders({
       'Cache-Control': 'no-cache, no-store, must-revalidate',
       'Pragma': 'no-cache',
       'Expires': '0'
-    }
+    })
   });
+  checkAuthStatus(res);
+  if (!res.ok) throw new Error("Failed to load inventory");
   return res.json();
 }
 
@@ -44,35 +129,49 @@ export async function uploadFile(userEmail, subject, file) {
 
   const res = await fetch(`${API_BASE}/upload`, {
     method: "POST",
+    headers: authHeaders(),
     body: formData,
   });
+  checkAuthStatus(res);
 
   if (!res.ok) {
     let errorMessage = "Failed to upload file";
     try {
       const errorData = await res.json();
       errorMessage = errorData.detail || errorData.message || errorMessage;
-    } catch (e) {
-      // Fallback
-    }
+    } catch {}
     throw new Error(errorMessage);
   }
 
   return res.json();
 }
 
+export async function fetchUploadStatus(userEmail, subject) {
+  const params = new URLSearchParams({ user_email: userEmail, subject });
+  const res = await fetch(`${API_BASE}/upload/status?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) return { jobs: [] };
+  return res.json();
+}
+
 export async function getChatHistory(userEmail, subject) {
-  const res = await fetch(`${API_BASE}/chat/history?user_email=${encodeURIComponent(userEmail)}&subject=${encodeURIComponent(subject)}`);
+  const res = await fetch(
+    `${API_BASE}/chat/history?user_email=${encodeURIComponent(userEmail)}&subject=${encodeURIComponent(subject)}`,
+    { headers: authHeaders() }
+  );
+  checkAuthStatus(res);
+  if (!res.ok) return [];
   return res.json();
 }
 
 export async function getProactiveNudge(userEmail, subject, language = "English") {
-  const params = new URLSearchParams({
-    user_email: userEmail,
-    subject,
-    language
+  const params = new URLSearchParams({ user_email: userEmail, subject, language });
+  const res = await fetch(`${API_BASE}/chat/nudge?${params.toString()}`, {
+    headers: authHeaders(),
   });
-  const res = await fetch(`${API_BASE}/chat/nudge?${params.toString()}`);
+  checkAuthStatus(res);
   if (!res.ok) throw new Error("Failed to fetch proactive nudge");
   return res.json();
 }
@@ -80,80 +179,58 @@ export async function getProactiveNudge(userEmail, subject, language = "English"
 export async function streamVedaChat(userEmail, subject, question, onChunk, language = "English") {
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ user_email: userEmail, subject, question, language }),
   });
+  checkAuthStatus(response);
+  if (!response.ok) throw new Error("Chat request failed");
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    onChunk(chunk);
+    onChunk(decoder.decode(value, { stream: true }));
   }
 }
 
 export async function generateToolStream(userEmail, subject, toolType, onChunk, language = "English") {
   const response = await fetch(`${API_BASE}/tools/generate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ user_email: userEmail, subject, tool_type: toolType, language }),
   });
+  checkAuthStatus(response);
+  if (!response.ok) throw new Error("Tool generation failed");
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let fullText = "";
-
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    fullText += chunk;
+    fullText += decoder.decode(value, { stream: true });
     onChunk(fullText);
   }
   return fullText;
 }
 
-export async function requestOtp(email, password) {
-  const res = await fetch(`${API_BASE}/auth/send-otp`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  if (!res.ok) {
-    const errorData = await res.json();
-    throw new Error(errorData.detail || "Failed to send OTP");
-  }
-  return res.json();
-}
-
-export async function verifyOtp(email, otp, password) {
-  const res = await fetch(`${API_BASE}/auth/verify-otp`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, otp, password }),
-  });
-  if (!res.ok) {
-    const errorData = await res.json();
-    throw new Error(errorData.detail || "Failed to verify OTP");
-  }
-  return res.json();
-}
-
 export async function deleteFile(userEmail, subject, filename) {
-  const res = await fetch(`${API_BASE}/file?filename=${encodeURIComponent(filename)}&subject=${encodeURIComponent(subject)}&user_email=${encodeURIComponent(userEmail)}`, {
-    method: "DELETE",
-  });
+  const res = await fetch(
+    `${API_BASE}/file?filename=${encodeURIComponent(filename)}&subject=${encodeURIComponent(subject)}&user_email=${encodeURIComponent(userEmail)}`,
+    { method: "DELETE", headers: authHeaders() }
+  );
+  checkAuthStatus(res);
   if (!res.ok) throw new Error("Failed to delete file");
   return res.json();
 }
 
 export async function deleteWorkspace(userEmail, subject) {
-  const res = await fetch(`${API_BASE}/workspace?subject=${encodeURIComponent(subject)}&user_email=${encodeURIComponent(userEmail)}`, {
-    method: "DELETE",
-  });
+  const res = await fetch(
+    `${API_BASE}/workspace?subject=${encodeURIComponent(subject)}&user_email=${encodeURIComponent(userEmail)}`,
+    { method: "DELETE", headers: authHeaders() }
+  );
+  checkAuthStatus(res);
   if (!res.ok) throw new Error("Failed to delete workspace");
   return res.json();
 }
@@ -161,9 +238,10 @@ export async function deleteWorkspace(userEmail, subject) {
 export async function replaceChatHistory(userEmail, subject, messages) {
   const res = await fetch(`${API_BASE}/chat/history`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ user_email: userEmail, subject, messages }),
   });
+  checkAuthStatus(res);
   if (!res.ok) throw new Error("Failed to update history");
   return res.json();
 }
@@ -175,50 +253,36 @@ export async function getUserPreferences(email) {
       .from('user_preferences')
       .select('*')
       .eq('email', email);
-    
-    if (error) {
-      console.error("Error fetching preferences:", error);
-      return null;
-    }
-    
+    if (error) return null;
     return data && data.length > 0 ? data[0] : null;
-  } catch (err) {
-    console.error("Failed to load preferences", err);
+  } catch {
     return null;
   }
 }
 
 export async function updateUserPreferences(email, preferences) {
   if (!email) return;
-  try {
-    const { error } = await supabase
-      .from('user_preferences')
-      .upsert({ email, ...preferences, updated_at: new Date() });
-    
-    if (error) {
-      console.error("Supabase Error:", error);
-      throw error;
-    }
-  } catch (err) {
-    console.error("Failed to save preferences", err);
-    throw err;
-  }
+  const { error } = await supabase
+    .from('user_preferences')
+    .upsert({ email, ...preferences, updated_at: new Date() });
+  if (error) throw error;
 }
 
 export const generateQuizQuestion = async (userEmail, activeSubject, language = "English") => {
   const response = await fetch(`${API_BASE}/quiz/generate`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ user_id: userEmail, workspace_id: activeSubject, language })
   });
+  checkAuthStatus(response);
   if (!response.ok) throw new Error("Failed to generate quiz");
-  return await response.json();
+  return response.json();
 };
 
 export const fetchProactiveQuestion = async (userEmail, activeSubject, language = "English", recentMessages = []) => {
   const response = await fetch(`${API_BASE}/quiz/proactive`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       user_email: userEmail,
       workspace_id: activeSubject,
@@ -226,16 +290,17 @@ export const fetchProactiveQuestion = async (userEmail, activeSubject, language 
       recent_messages: recentMessages
     })
   });
+  checkAuthStatus(response);
   if (!response.ok) throw new Error("Failed to fetch background question");
-  return await response.json();
+  return response.json();
 };
 
 export const fetchConceptMastery = async (userEmail, workspaceId) => {
-  const params = new URLSearchParams({
-    user_email: userEmail,
-    workspace_id: workspaceId,
+  const params = new URLSearchParams({ user_email: userEmail, workspace_id: workspaceId });
+  const response = await fetch(`${API_BASE}/quiz/mastery?${params.toString()}`, {
+    headers: authHeaders(),
   });
-  const response = await fetch(`${API_BASE}/quiz/mastery?${params.toString()}`);
+  checkAuthStatus(response);
   if (!response.ok) throw new Error("Failed to load concept mastery");
   return response.json();
 };
@@ -244,7 +309,7 @@ export const updateConceptMastery = async (conceptId, isCorrect, userEmail = nul
   try {
     const response = await fetch(`${API_BASE}/quiz/update-mastery`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         concept_id: conceptId,
         is_correct: isCorrect,
@@ -253,6 +318,7 @@ export const updateConceptMastery = async (conceptId, isCorrect, userEmail = nul
         question_text: questionText
       })
     });
+    checkAuthStatus(response);
     return response.json();
   } catch (error) {
     console.error("Failed to update Veda's memory:", error);
@@ -262,27 +328,50 @@ export const updateConceptMastery = async (conceptId, isCorrect, userEmail = nul
 export const fetchTtsAudio = async (text, language = "English") => {
   const response = await fetch(`${API_BASE}/tts`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ text, language })
   });
+  checkAuthStatus(response);
   if (!response.ok) throw new Error("Failed to generate audio");
   const blob = await response.blob();
   return URL.createObjectURL(blob);
 };
 
+export async function getShareStatus(userEmail, subject) {
+  const params = new URLSearchParams({ user_email: userEmail, subject });
+  const res = await fetch(`${API_BASE}/share/status?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) return { is_shared: false, share_token: null };
+  return res.json();
+}
+
 export async function createShareLink(userEmail, subject) {
   const res = await fetch(`${API_BASE}/share/create`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ user_email: userEmail, subject }),
   });
+  checkAuthStatus(res);
   if (!res.ok) throw new Error("Failed to create share link");
+  return res.json();
+}
+
+export async function revokeShareLink(userEmail, subject) {
+  const res = await fetch(`${API_BASE}/share/revoke`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ user_email: userEmail, subject }),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) throw new Error("Failed to revoke share link");
   return res.json();
 }
 
 export async function fetchSharedWorkspace(shareToken) {
   const res = await fetch(`${API_BASE}/share/${encodeURIComponent(shareToken)}`);
-  if (!res.ok) throw new Error("Shared workspace not found");
+  if (!res.ok) throw new Error("Shared workspace not found or link was revoked");
   return res.json();
 }
 
@@ -306,9 +395,10 @@ export async function streamSharedChat(shareToken, question, history, onChunk, l
 export async function cloneSharedWorkspace(shareToken, targetEmail) {
   const res = await fetch(`${API_BASE}/share/clone`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ share_token: shareToken, target_email: targetEmail }),
   });
+  checkAuthStatus(res);
   if (!res.ok) {
     let msg = "Failed to save shared workspace";
     try {

@@ -10,7 +10,9 @@ import {
   updateConceptMastery,
   fetchConceptMastery,
   fetchTtsAudio,
-  createShareLink
+  getShareStatus,
+  createShareLink,
+  revokeShareLink
 } from '../api';
 import {
   Send,
@@ -36,8 +38,89 @@ import {
   BookMarked,
   Clock,
   Flame,
-  Share2
+  Share2,
+  Link2Off,
+  Printer
 } from 'lucide-react';
+
+const escapeHtml = (str) =>
+  String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const markdownToPrintHtml = (mdText) => {
+  const lines = String(mdText || '').split('\n');
+  const htmlParts = [];
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      htmlParts.push('<div style="height:8px"></div>');
+      continue;
+    }
+    const fmt = (s) =>
+      escapeHtml(s)
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/`(.+?)`/g, '<code>$1</code>')
+        .replace(/\*(.+?)\*/g, '<em>$1</em>');
+
+    if (trimmed === '---' || trimmed === '***') {
+      htmlParts.push('<hr/>');
+    } else if (trimmed.startsWith('### ')) {
+      htmlParts.push(`<h3>${fmt(trimmed.slice(4))}</h3>`);
+    } else if (trimmed.startsWith('## ')) {
+      htmlParts.push(`<h2>${fmt(trimmed.slice(3))}</h2>`);
+    } else if (trimmed.startsWith('# ')) {
+      htmlParts.push(`<h1>${fmt(trimmed.slice(2))}</h1>`);
+    } else if (/^[-*•]\s+/.test(trimmed)) {
+      htmlParts.push(`<div class="bullet">• ${fmt(trimmed.replace(/^[-*•]\s+/, ''))}</div>`);
+    } else {
+      htmlParts.push(`<p>${fmt(trimmed)}</p>`);
+    }
+  }
+  return htmlParts.join('\n');
+};
+
+const openPrintDocument = (title, bodyHtml) => {
+  const win = window.open('', '_blank', 'width=860,height=920');
+  if (!win) {
+    alert('Popup blocked by browser. Please allow popups for this site to export PDF.');
+    return;
+  }
+  win.document.write(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; background: #ffffff; margin: 32px auto; max-width: 760px; line-height: 1.6; }
+    h1 { font-size: 22px; color: #1e1b4b; border-bottom: 2px solid #6366f1; padding-bottom: 8px; margin-bottom: 14px; }
+    h2 { font-size: 16px; color: #111827; margin-top: 20px; margin-bottom: 8px; border-left: 4px solid #6366f1; padding-left: 10px; }
+    h3 { font-size: 14px; color: #374151; margin-top: 14px; margin-bottom: 4px; }
+    p, .bullet { font-size: 13px; margin: 4px 0; }
+    .bullet { padding-left: 14px; }
+    code { background: #f3f4f6; padding: 2px 5px; border-radius: 4px; font-family: monospace; font-size: 12px; }
+    hr { border: none; border-top: 1px solid #e5e7eb; margin: 14px 0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 12.5px; }
+    th, td { border: 1px solid #d1d5db; padding: 8px 10px; text-align: left; }
+    th { background: #f3f4f6; font-weight: 600; }
+    .meta { font-size: 12px; color: #6b7280; margin-bottom: 18px; }
+    .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 14px 0 18px; }
+    .card { border: 1px solid #d1d5db; border-radius: 8px; padding: 10px; text-align: center; }
+    .card-val { font-size: 18px; font-weight: 700; margin-top: 4px; }
+    @media print { body { margin: 16px; } }
+  </style>
+</head>
+<body>
+  <div class="meta">Project Veda • Generated ${escapeHtml(new Date().toLocaleString())}</div>
+  ${bodyHtml}
+  <script>window.onload = function() { window.print(); };</script>
+</body>
+</html>`);
+  win.document.close();
+};
 
 const AnswerSpoiler = ({ answerText, chatColor, renderInline }) => {
   const [revealed, setRevealed] = useState(false);
@@ -138,8 +221,10 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [dashboardData, setDashboardData] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
 
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [shareState, setShareState] = useState({ is_shared: false, share_token: null });
+  const [shareBusy, setShareBusy] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
-  const [sharing, setSharing] = useState(false);
 
   const [workspaceNudge, setWorkspaceNudge] = useState(null);
   const [nudgeDismissed, setNudgeDismissed] = useState(false);
@@ -235,19 +320,102 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     }
   };
 
-  const handleShareWorkspace = async () => {
-    if (!userEmail || !activeSubject || sharing) return;
-    setSharing(true);
+  const handleExportGuidePdf = (text) => {
+    const html = markdownToPrintHtml(text);
+    openPrintDocument(`Study Guide - ${activeSubject}`, html);
+  };
+
+  const handleExportMasteryReport = () => {
+    if (!dashboardData || !dashboardData.summary) return;
+    const s = dashboardData.summary;
+    const rowsHtml = (dashboardData.concepts || [])
+      .map((c) => {
+        const attempts = c.total_attempts || 0;
+        const correct = c.correct_count || 0;
+        const pct = attempts > 0 ? `${Math.round((correct / attempts) * 100)}%` : '—';
+        return `<tr>
+          <td>${escapeHtml(c.concept_name.replace(/_/g, ' '))}</td>
+          <td>${escapeHtml(c.status || 'Untested')}</td>
+          <td>${attempts > 0 ? `${correct}/${attempts} (${pct})` : 'Not quizzed'}</td>
+          <td>${c.repetition_count || 0}x</td>
+          <td>${escapeHtml(formatNextReviewLabel(c))}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const reportHtml = `
+      <h1>Learner Mastery &amp; Spaced Repetition Report: ${escapeHtml(activeSubject)}</h1>
+      <div class="cards">
+        <div class="card"><div>Accuracy</div><div class="card-val">${s.overall_accuracy}%</div></div>
+        <div class="card"><div>Due Today</div><div class="card-val">${s.due_for_review || 0}</div></div>
+        <div class="card"><div>Strong</div><div class="card-val">${s.strong}</div></div>
+        <div class="card"><div>Moderate</div><div class="card-val">${s.moderate}</div></div>
+        <div class="card"><div>Weak</div><div class="card-val">${s.weak}</div></div>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Concept</th><th>Status</th><th>Accuracy</th><th>Streak</th><th>Next Review</th></tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>`;
+    openPrintDocument(`Mastery Report - ${activeSubject}`, reportHtml);
+  };
+
+  const openShareModal = async () => {
+    setIsShareModalOpen(true);
+    setShareCopied(false);
+    setShareBusy(true);
+    try {
+      const status = await getShareStatus(userEmail, activeSubject);
+      setShareState(status);
+    } catch {
+      setShareState({ is_shared: false, share_token: null });
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleEnableShare = async () => {
+    setShareBusy(true);
     try {
       const data = await createShareLink(userEmail, activeSubject);
-      const shareUrl = `${window.location.origin}/?share=${encodeURIComponent(data.share_token)}`;
-      await navigator.clipboard.writeText(shareUrl);
+      setShareState({ is_shared: true, share_token: data.share_token });
+      const url = `${window.location.origin}/?share=${encodeURIComponent(data.share_token)}`;
+      await navigator.clipboard.writeText(url).catch(() => {});
       setShareCopied(true);
-      setTimeout(() => setShareCopied(false), 3000);
-    } catch (err) {
+      setTimeout(() => setShareCopied(false), 2500);
+    } catch {
       alert('Failed to generate share link. Please try again.');
     } finally {
-      setSharing(false);
+      setShareBusy(false);
+    }
+  };
+
+  const handleCopyShareUrl = async () => {
+    if (!shareState.share_token) return;
+    const url = `${window.location.origin}/?share=${encodeURIComponent(shareState.share_token)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 2500);
+    } catch {
+      alert(`Copy this link: ${url}`);
+    }
+  };
+
+  const handleRevokeShare = async () => {
+    if (!window.confirm('Revoke this share link? Anyone with the current URL will immediately lose access.')) {
+      return;
+    }
+    setShareBusy(true);
+    try {
+      await revokeShareLink(userEmail, activeSubject);
+      setShareState({ is_shared: false, share_token: null });
+      setShareCopied(false);
+    } catch {
+      alert('Failed to revoke share link.');
+    } finally {
+      setShareBusy(false);
     }
   };
 
@@ -281,6 +449,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     setWorkspaceNudge(null);
     setNudgeDismissed(false);
     setPendingCheckInCard(null);
+    setIsShareModalOpen(false);
+    setShareState({ is_shared: false, share_token: null });
     setShareCopied(false);
 
     if (activeSubject && userEmail) {
@@ -327,9 +497,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         messageCountSinceCheckIn,
         lastQuizTime
       }));
-    } catch (e) {
-      console.warn('sessionStorage sync skipped:', e);
-    }
+    } catch {}
   }, [storageKey, proactiveCache, messageCountSinceCheckIn, lastQuizTime]);
 
   useEffect(() => {
@@ -362,9 +530,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         if (data.status === 'success' && activeSubjectRef.current === targetSub && !snoozeRef.current) {
           setPendingCheckInCard(data);
         }
-      } catch (e) {
-        // Silent fallback
-      }
+      } catch {}
     }, 180000);
 
     return () => {
@@ -372,9 +538,8 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     };
   }, [activeSubject, userEmail, messages.length, snoozeCheckIns, proactiveCache, language]);
 
-  // Normalize common LaTeX arrows/operators to clean Unicode symbols
-  const sanitizeMathSymbols = (str) => {
-    return str
+  const sanitizeMathSymbols = (str) =>
+    str
       .replace(/\$\\rightarrow\$/g, '→')
       .replace(/\$\\leftarrow\$/g, '←')
       .replace(/\$\\leftrightarrow\$/g, '↔')
@@ -383,9 +548,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       .replace(/\$\\le\$/g, '≤')
       .replace(/\$\\neq\$/g, '≠')
       .replace(/\$\\times\$/g, '×');
-  };
 
-  // Inline bold, italic, and `code` parser
   const renderInlineFormatting = (text) => {
     if (!text) return null;
     const normalized = sanitizeMathSymbols(text);
@@ -431,15 +594,11 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', lineHeight: '1.6' }}>
         {lines.map((rawLine, idx) => {
           const trimmed = rawLine.trim();
-          if (!trimmed) {
-            return <div key={idx} style={{ height: '0.2rem' }} />;
-          }
-
+          if (!trimmed) return <div key={idx} style={{ height: '0.2rem' }} />;
           if (trimmed === '---' || trimmed === '***') {
             return <hr key={idx} style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '0.5rem 0' }} />;
           }
 
-          // Styled Source Citation Pill: *(Sources: file1.pdf, file2.pptx)*
           const sourceMatch = trimmed.match(/^\*\(Sources?:\s*(.+?)\)\*$/i);
           if (sourceMatch) {
             return (
@@ -502,7 +661,6 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             );
           }
 
-          // Interactive Active-Recall Answer Spoiler (matches "- Answer: ...", "*(Answer: ...)*", or "**Answer:** ...")
           const answerMatch = trimmed.match(/^[-*•]?\s*\*?\(?\*?\*?Answer:\*?\*?\s*(.+?)\)?\*?$/i);
           if (answerMatch) {
             return (
@@ -597,7 +755,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
               }, 4000);
             }
           })
-          .catch((err) => console.log('Background check-in skipped:', err));
+          .catch(() => {});
       } else if (nextCount === 1 && !proactiveCache && !snoozeRef.current) {
         const recentContext = [...messages, { role: 'user', content: userQ }].slice(-4);
         fetchProactiveQuestion(userEmail, targetSubject, language, recentContext)
@@ -608,7 +766,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           })
           .catch(() => {});
       }
-    } catch (error) {
+    } catch {
       setMessages((prev) => {
         const last = { ...prev[prev.length - 1] };
         last.content = '*(System Note: I cannot connect to the server right now.)*';
@@ -653,7 +811,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       await replaceChatHistory(userEmail, activeSubject, retainedHistory);
       setMessages(retainedHistory);
       await handleSend(newText);
-    } catch (err) {
+    } catch {
       alert('Failed to edit message. Please check your connection.');
       setLoading(false);
     }
@@ -665,8 +823,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     try {
       const data = await generateQuizQuestion(userEmail, activeSubject, language);
       setQuizData(data);
-    } catch (error) {
-      console.error(error);
+    } catch {
       setQuizData(null);
     } finally {
       setQuizLoading(false);
@@ -712,8 +869,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     try {
       const data = await fetchConceptMastery(userEmail, activeSubject);
       setDashboardData(data);
-    } catch (error) {
-      console.error('Dashboard load error:', error);
+    } catch {
       setDashboardData(null);
     } finally {
       setDashboardLoading(false);
@@ -723,6 +879,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const handlePracticeAdaptive = async () => {
     setIsDashboardOpen(false);
     setPendingCheckInCard(null);
+    setProactiveCache(null);
     setIsQuizOpen(true);
     setQuizLoading(true);
     setSelectedOption(null);
@@ -764,7 +921,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
           return [...prev.slice(0, -1), last];
         });
       }, language);
-    } catch (error) {
+    } catch {
       setMessages((prev) => {
         const last = { ...prev[prev.length - 1] };
         last.content = '*(System Note: Connection error.)*';
@@ -805,14 +962,83 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     );
   }
 
+  const activeShareUrl = shareState.share_token
+    ? `${window.location.origin}/?share=${encodeURIComponent(shareState.share_token)}`
+    : '';
+
   return (
     <div style={{ position: 'relative', '--primary': chatColor, flex: 1, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--bg-dark)' }}>
+
+      {/* SHARE & REVOKE WORKSPACE MODAL */}
+      {isShareModalOpen && (
+        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.82)', zIndex: 55, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '500px', borderRadius: '12px', border: '1px solid var(--border)', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.7)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Share2 size={18} color={chatColor} /> Share &ldquo;{activeSubject}&rdquo;
+              </h3>
+              <button onClick={() => setIsShareModalOpen(false)} style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', padding: '0.3rem', border: '1px solid var(--border)', borderRadius: '6px' }}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: '1.5' }}>
+              Anyone with this link can study from your indexed notes in read-only mode or clone a copy into their own Veda account. Your private chat history and mastery scores are never shared.
+            </p>
+
+            {shareBusy ? (
+              <div style={{ padding: '1.25rem 0', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <Loader2 size={20} color={chatColor} />
+              </div>
+            ) : shareState.is_shared && activeShareUrl ? (
+              <>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input
+                    type="text"
+                    readOnly
+                    value={activeShareUrl}
+                    style={{ flex: 1, fontSize: '0.82rem', padding: '0.6rem 0.75rem', background: 'var(--bg-dark)', color: 'var(--text-main)', border: '1px solid var(--border)', borderRadius: '7px' }}
+                  />
+                  <button
+                    onClick={handleCopyShareUrl}
+                    className="btn-primary"
+                    style={{ width: 'auto', backgroundColor: shareCopied ? '#10b981' : chatColor, borderColor: shareCopied ? '#10b981' : chatColor, padding: '0.6rem 0.9rem', fontSize: '0.82rem' }}
+                  >
+                    {shareCopied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.5rem', borderTop: '1px solid var(--border)' }}>
+                  <span style={{ fontSize: '0.78rem', color: '#10b981', fontWeight: '600' }}>● Public read-only link active</span>
+                  <button
+                    onClick={handleRevokeShare}
+                    style={{ width: 'auto', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', color: '#ef4444', padding: '0.45rem 0.85rem', borderRadius: '7px', fontSize: '0.8rem', fontWeight: '600' }}
+                  >
+                    <Link2Off size={14} /> Revoke Link
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.5rem', borderTop: '1px solid var(--border)' }}>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Sharing is currently off.</span>
+                <button
+                  onClick={handleEnableShare}
+                  className="btn-primary"
+                  style={{ width: 'auto', backgroundColor: chatColor, borderColor: chatColor, padding: '0.55rem 1.1rem', fontSize: '0.84rem' }}
+                >
+                  <Share2 size={14} /> Create Share Link
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* LEARNER DASHBOARD MODAL */}
       {isDashboardOpen && (
         <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
           <div style={{ background: 'var(--bg-panel)', width: '100%', maxWidth: '720px', maxHeight: '85vh', borderRadius: '12px', border: '1px solid var(--border)', padding: '1.75rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
               <div>
                 <h3 style={{ color: 'var(--text-main)', fontSize: '1.25rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                   <BarChart3 color={chatColor} size={22} /> Learner Mastery & Spaced Repetition
@@ -821,9 +1047,19 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                   Workspace: {activeSubject}
                 </span>
               </div>
-              <button onClick={() => setIsDashboardOpen(false)} style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.9rem', padding: '0.4rem 0.6rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
-                Close <X size={16} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                {dashboardData?.summary && (
+                  <button
+                    onClick={handleExportMasteryReport}
+                    style={{ width: 'auto', background: 'transparent', color: 'var(--text-main)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.82rem', padding: '0.4rem 0.7rem', borderRadius: '8px', border: '1px solid var(--border)' }}
+                  >
+                    <Printer size={14} /> Export PDF
+                  </button>
+                )}
+                <button onClick={() => setIsDashboardOpen(false)} style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.9rem', padding: '0.4rem 0.6rem', borderRadius: '8px', border: '1px solid var(--border)' }}>
+                  Close <X size={16} />
+                </button>
+              </div>
             </div>
 
             {dashboardLoading ? (
@@ -1101,14 +1337,13 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
           <button
-            onClick={handleShareWorkspace}
-            disabled={sharing}
-            title="Copy read-only study link to share with classmates or evaluators"
+            onClick={openShareModal}
+            title="Share or revoke read-only study link"
             style={{
               width: 'auto',
-              background: shareCopied ? 'rgba(16, 185, 129, 0.14)' : 'transparent',
-              border: `1px solid ${shareCopied ? '#10b981' : 'var(--border)'}`,
-              color: shareCopied ? '#10b981' : 'var(--text-main)',
+              background: shareState.is_shared ? 'rgba(16, 185, 129, 0.14)' : 'transparent',
+              border: `1px solid ${shareState.is_shared ? '#10b981' : 'var(--border)'}`,
+              color: shareState.is_shared ? '#10b981' : 'var(--text-main)',
               padding: '0.5rem',
               borderRadius: '8px',
               display: 'flex',
@@ -1117,8 +1352,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
               cursor: 'pointer'
             }}
           >
-            {shareCopied ? <Check size={15} /> : <Share2 size={15} />}
-            {!isMobile && (shareCopied ? 'Link Copied' : 'Share')}
+            <Share2 size={15} /> {!isMobile && 'Share'}
           </button>
           <button
             onClick={() => setSnoozeCheckIns((prev) => !prev)}
@@ -1225,12 +1459,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
               <img
                 src="/veda-banner.png"
                 alt="Veda — Learn, Adapt, Grow"
-                style={{
-                  width: '100%',
-                  height: 'auto',
-                  objectFit: 'contain',
-                  display: 'block'
-                }}
+                style={{ width: '100%', height: 'auto', objectFit: 'contain', display: 'block' }}
               />
             </div>
             <div style={{ textAlign: 'center' }}>
@@ -1320,7 +1549,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                     />
                   </div>
                   {m.content && !(i === messages.length - 1 && loading) && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
                       <button
                         onClick={() => handleToggleSpeech(i, m.content)}
                         disabled={ttsLoadingIndex === i}
@@ -1338,17 +1567,11 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                         }}
                       >
                         {ttsLoadingIndex === i ? (
-                          <>
-                            <Loader2 size={13} /> Loading audio...
-                          </>
+                          <><Loader2 size={13} /> Loading audio...</>
                         ) : playingIndex === i ? (
-                          <>
-                            <Square size={12} /> Stop
-                          </>
+                          <><Square size={12} /> Stop</>
                         ) : (
-                          <>
-                            <Volume2 size={14} /> Listen
-                          </>
+                          <><Volume2 size={14} /> Listen</>
                         )}
                       </button>
 
@@ -1371,6 +1594,25 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                             }}
                           >
                             {copiedIndex === i ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy Guide</>}
+                          </button>
+
+                          <button
+                            onClick={() => handleExportGuidePdf(m.content)}
+                            style={{
+                              width: 'auto',
+                              background: 'transparent',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-main)',
+                              fontSize: '0.75rem',
+                              padding: '0.25rem 0.6rem',
+                              borderRadius: '6px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.3rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <Printer size={12} /> Export PDF
                           </button>
 
                           <button

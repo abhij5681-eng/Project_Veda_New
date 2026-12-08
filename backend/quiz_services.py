@@ -1,9 +1,10 @@
 import json
 from typing import List, Optional, Dict
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from db_services import get_supabase, get_subject_text, get_embedding
 from llm_router import llm_router
+from security import require_auth_user
 from datetime import datetime, timedelta, timezone
 
 router = APIRouter(prefix="/api/quiz", tags=["Quiz"])
@@ -51,11 +52,6 @@ def _is_concept_due(concept: dict, now_utc: datetime) -> bool:
 
 
 def _compute_sm2_schedule(concept: dict, is_correct: bool, now_utc: datetime) -> dict:
-    """
-    Adapted SM-2 Forgetting-Curve Scheduler:
-    - Correct recall expands interval (1d -> 6d -> round(interval * ease_factor)) and boosts ease_factor.
-    - Incorrect recall resets consecutive repetitions and schedules same-day active reinforcement.
-    """
     attempts = (concept.get("total_attempts") or 0) + 1
     corrects = (concept.get("correct_count") or 0) + (1 if is_correct else 0)
     reps = concept.get("repetition_count") or 0
@@ -128,15 +124,15 @@ def _parse_and_validate_mcq(raw_text: str, fallback_concept: str = "") -> dict:
 
 
 @router.get("/mastery")
-async def get_concept_mastery(user_email: str, workspace_id: str):
-    """Fetches per-concept mastery stats, SM-2 review due dates, and summary for the Learner Dashboard."""
+async def get_concept_mastery(user_email: str, workspace_id: str, http_request: Request):
+    authed_email = require_auth_user(http_request, user_email)
     try:
         supabase = get_supabase()
         now_utc = datetime.now(timezone.utc)
         res = (
             supabase.table("concept_mastery")
             .select("*")
-            .eq("user_email", user_email)
+            .eq("user_email", authed_email)
             .eq("workspace_id", workspace_id)
             .execute()
         )
@@ -188,22 +184,24 @@ async def get_concept_mastery(user_email: str, workspace_id: str):
             },
             "concepts": concepts,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Fetch Mastery Error: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to fetch mastery data: {str(e)}")
 
 
 @router.post("/generate")
-async def generate_quiz_question(request: QuizRequest):
+async def generate_quiz_question(request: QuizRequest, http_request: Request):
+    authed_email = require_auth_user(http_request, request.user_id)
     try:
         supabase = get_supabase()
         now_utc = datetime.now(timezone.utc)
 
-        # 1. Fetch or Create Active Quiz Session
         session_response = (
             supabase.table("quiz_sessions")
             .select("*")
-            .eq("user_id", request.user_id)
+            .eq("user_id", authed_email)
             .eq("workspace_id", request.workspace_id)
             .eq("is_active", True)
             .execute()
@@ -212,7 +210,7 @@ async def generate_quiz_question(request: QuizRequest):
         if not session_response.data:
             new_session = (
                 supabase.table("quiz_sessions")
-                .insert({"user_id": request.user_id, "workspace_id": request.workspace_id})
+                .insert({"user_id": authed_email, "workspace_id": request.workspace_id})
                 .execute()
             )
             session_data = new_session.data[0]
@@ -223,11 +221,10 @@ async def generate_quiz_question(request: QuizRequest):
         concepts_tested = session_data.get("concepts_tested", []) or []
         previous_questions = session_data.get("previous_questions", []) or []
 
-        # 2. Fetch existing workspace concepts ordered by SM-2 priority
         existing_concepts_res = (
             supabase.table("concept_mastery")
             .select("*")
-            .eq("user_email", request.user_id)
+            .eq("user_email", authed_email)
             .eq("workspace_id", request.workspace_id)
             .execute()
         )
@@ -240,12 +237,10 @@ async def generate_quiz_question(request: QuizRequest):
         ]
         existing_names = [c["concept_name"] for c in existing_concepts]
 
-        # 3. Retrieve Subject Context from Notes
-        rag_context = get_subject_text(request.workspace_id, request.user_id)
+        rag_context = get_subject_text(request.workspace_id, authed_email)
         if not rag_context:
             raise HTTPException(status_code=400, detail="No study notes found in this workspace to generate a quiz.")
 
-        # 4. Construct Strict Anti-Duplicate JSON Prompt prioritizing SM-2 due concepts
         if due_names:
             concept_hint = (
                 f"Prioritize choosing `concept_tested` from these concepts due for spaced-repetition review: {due_names[:8]}. "
@@ -287,7 +282,6 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
 
         quiz_data = _parse_and_validate_mcq(raw_text)
 
-        # 5. Resolve or Create concept_id in concept_mastery
         tested_name = quiz_data["concept_tested"]
         matched_concept = next(
             (c for c in existing_concepts if c["concept_name"].strip().lower() == tested_name.lower()),
@@ -301,7 +295,7 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
                 supabase.table("concept_mastery")
                 .upsert(
                     {
-                        "user_email": request.user_id,
+                        "user_email": authed_email,
                         "workspace_id": request.workspace_id,
                         "concept_name": tested_name,
                         "status": "Untested",
@@ -320,7 +314,6 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
             if inserted.data:
                 quiz_data["concept_id"] = inserted.data[0]["id"]
 
-        # 6. Persist anti-duplicate session state
         new_concepts = (concepts_tested + [tested_name])[-30:]
         new_questions = (previous_questions + [quiz_data["question"]])[-30:]
 
@@ -341,7 +334,8 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
 
 
 @router.post("/proactive")
-async def generate_proactive_question(request: ProactiveQuizRequest):
+async def generate_proactive_question(request: ProactiveQuizRequest, http_request: Request):
+    authed_email = require_auth_user(http_request, request.user_email)
     try:
         supabase = get_supabase()
         now_utc = datetime.now(timezone.utc)
@@ -349,7 +343,7 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         concept_res = (
             supabase.table("concept_mastery")
             .select("*")
-            .eq("user_email", request.user_email)
+            .eq("user_email", authed_email)
             .eq("workspace_id", request.workspace_id)
             .execute()
         )
@@ -357,11 +351,10 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         if not concept_res.data:
             return {"status": "skip", "message": "No concepts extracted yet."}
 
-        # Fetch or initialize active session so we know which concepts & questions were just asked
         session_response = (
             supabase.table("quiz_sessions")
             .select("*")
-            .eq("user_id", request.user_email)
+            .eq("user_id", authed_email)
             .eq("workspace_id", request.workspace_id)
             .eq("is_active", True)
             .execute()
@@ -375,14 +368,13 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
         else:
             inserted_session = (
                 supabase.table("quiz_sessions")
-                .insert({"user_id": request.user_email, "workspace_id": request.workspace_id})
+                .insert({"user_id": authed_email, "workspace_id": request.workspace_id})
                 .execute()
             )
             session_id = inserted_session.data[0]["id"]
             concepts_tested = []
             previous_questions = []
 
-        # Penalize concepts tested in the last 2 questions so Veda rotates smoothly
         recently_tested = {c.strip().lower() for c in concepts_tested[-2:]} if len(concept_res.data) > 1 else set()
 
         def _sm2_sort_key(c: dict):
@@ -421,7 +413,7 @@ async def generate_proactive_question(request: ProactiveQuizRequest):
             "match_veda_documents",
             {
                 "query_embedding": query_embedding,
-                "match_email": request.user_email,
+                "match_email": authed_email,
                 "match_subject": request.workspace_id,
                 "match_count": 3,
             },
@@ -472,7 +464,6 @@ Return ONLY a raw JSON object matching this exact structure:
 
         quiz_data = _parse_and_validate_mcq(raw_text, fallback_concept=concept_name)
 
-        # Persist question & concept into quiz_sessions immediately so it can never repeat
         new_concepts = (concepts_tested + [concept_name])[-30:]
         new_questions = (previous_questions + [quiz_data["question"]])[-30:]
         supabase.table("quiz_sessions").update(
@@ -487,13 +478,16 @@ Return ONLY a raw JSON object matching this exact structure:
         quiz_data["is_due_review"] = is_due_review
         return quiz_data
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Proactive Generation Error: {e}")
         return {"status": "error", "detail": str(e)}
 
 
 @router.post("/update-mastery")
-async def update_concept_mastery(request: UpdateMasteryRequest):
+async def update_concept_mastery(request: UpdateMasteryRequest, http_request: Request):
+    authed_email = require_auth_user(http_request, request.user_email)
     try:
         supabase = get_supabase()
         now_utc = datetime.now(timezone.utc)
@@ -503,15 +497,17 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
             return {"status": "error", "message": "Concept not found"}
 
         concept = res.data[0]
-        sm2_update = _compute_sm2_schedule(concept, request.is_correct, now_utc)
+        if (concept.get("user_email") or "").strip().lower() != authed_email:
+            raise HTTPException(status_code=403, detail="Cannot modify mastery for another user.")
 
+        sm2_update = _compute_sm2_schedule(concept, request.is_correct, now_utc)
         supabase.table("concept_mastery").update(sm2_update).eq("id", request.concept_id).execute()
 
-        if request.user_email and request.workspace_id and request.question_text:
+        if request.workspace_id and request.question_text:
             session_res = (
                 supabase.table("quiz_sessions")
                 .select("*")
-                .eq("user_id", request.user_email)
+                .eq("user_id", authed_email)
                 .eq("workspace_id", request.workspace_id)
                 .eq("is_active", True)
                 .execute()
@@ -531,6 +527,8 @@ async def update_concept_mastery(request: UpdateMasteryRequest):
             "interval_days": sm2_update["interval_days"],
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Mastery Update Error: {e}")
         return {"status": "error", "detail": str(e)}

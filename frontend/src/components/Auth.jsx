@@ -1,10 +1,16 @@
 import React, { useState } from 'react';
-import { loginUser, requestOtp, verifyOtp } from '../api';
+import {
+  loginUser,
+  requestOtp,
+  verifyOtp,
+  requestPasswordResetOtp,
+  resetPasswordWithOtp
+} from '../api';
 import { Key, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 
 export default function Auth({ onLoginSuccess }) {
-  const [isLoginView, setIsLoginView] = useState(true);
-  const [signupStage, setSignupStage] = useState('details'); // 'details' | 'otp'
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup' | 'forgot'
+  const [stage, setStage] = useState('details');     // 'details' | 'otp'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -13,12 +19,13 @@ export default function Auth({ onLoginSuccess }) {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const switchAuthMode = (toLogin) => {
-    setIsLoginView(toLogin);
-    setSignupStage('details');
+  const switchMode = (nextMode) => {
+    setAuthMode(nextMode);
+    setStage('details');
     setError('');
     setMessage('');
     setOtp('');
+    setPassword('');
     setShowPassword(false);
   };
 
@@ -29,14 +36,14 @@ export default function Auth({ onLoginSuccess }) {
     try {
       const res = await loginUser(email, password);
       onLoginSuccess(res.user_email);
-    } catch (err) {
-      setError('Login failed. Please check your credentials.');
+    } catch {
+      setError('Login failed. Please check your email and password.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSendOtp = async (e) => {
+  const handleSendSignupOtp = async (e) => {
     e.preventDefault();
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
@@ -48,7 +55,7 @@ export default function Auth({ onLoginSuccess }) {
     try {
       await requestOtp(email, password);
       setMessage('✅ Verification code sent to your email!');
-      setSignupStage('otp');
+      setStage('otp');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -56,15 +63,15 @@ export default function Auth({ onLoginSuccess }) {
     }
   };
 
-  const handleVerifyOtp = async (e) => {
+  const handleVerifySignupOtp = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
       await verifyOtp(email, otp, password);
       setMessage('🎉 Account created! Please log in.');
-      setSignupStage('details');
-      setIsLoginView(true);
+      setAuthMode('login');
+      setStage('details');
       setOtp('');
       setPassword('');
       setShowPassword(false);
@@ -73,6 +80,63 @@ export default function Auth({ onLoginSuccess }) {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSendResetOtp = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    setMessage('');
+    try {
+      await requestPasswordResetOtp(email);
+      setMessage('✅ Password reset code sent! Check your inbox.');
+      setStage('otp');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmPasswordReset = async (e) => {
+    e.preventDefault();
+    if (password.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      await resetPasswordWithOtp(email, otp, password);
+      setMessage('✅ Password updated! Please log in with your new password.');
+      setAuthMode('login');
+      setStage('details');
+      setOtp('');
+      setPassword('');
+      setShowPassword(false);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const getHeading = () => {
+    if (authMode === 'login') return 'Welcome to Project Veda';
+    if (authMode === 'signup') return stage === 'details' ? 'Create Your Account' : 'Verify Your Email';
+    return stage === 'details' ? 'Reset Your Password' : 'Enter Reset Code';
+  };
+
+  const getSubheading = () => {
+    if (authMode === 'login') return 'Sign in to access your personal AI tutor';
+    if (authMode === 'signup') {
+      return stage === 'details'
+        ? 'Start learning smarter with your personal AI tutor'
+        : `Enter the 6-digit code sent to ${email}`;
+    }
+    return stage === 'details'
+      ? 'We will send a 6-digit reset code to your registered email'
+      : `Enter the 6-digit code sent to ${email} and choose a new password`;
   };
 
   return (
@@ -95,8 +159,6 @@ export default function Auth({ onLoginSuccess }) {
         maxWidth: '430px',
         border: '1px solid var(--border)'
       }}>
-        
-        {/* Brand Banner & Contextual Heading */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: '1.75rem', textAlign: 'center' }}>
           <div style={{
             width: '100%',
@@ -123,22 +185,13 @@ export default function Auth({ onLoginSuccess }) {
             />
           </div>
           <h2 style={{ fontSize: '1.45rem', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
-            {isLoginView
-              ? 'Welcome to Project Veda'
-              : signupStage === 'details'
-                ? 'Create Your Account'
-                : 'Verify Your Email'}
+            {getHeading()}
           </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.35rem' }}>
-            {isLoginView
-              ? 'Sign in to access your personal AI tutor'
-              : signupStage === 'details'
-                ? 'Start learning smarter with your personal AI tutor'
-                : `Enter the 6-digit code sent to ${email}`}
+            {getSubheading()}
           </p>
         </div>
 
-        {/* Status Alerts */}
         {error && (
           <p style={{
             color: 'var(--danger)',
@@ -168,8 +221,8 @@ export default function Auth({ onLoginSuccess }) {
           </p>
         )}
 
-        {/* Auth Forms */}
-        {isLoginView ? (
+        {/* LOGIN FORM */}
+        {authMode === 'login' && (
           <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <input
               type="email"
@@ -207,12 +260,32 @@ export default function Auth({ onLoginSuccess }) {
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
-            <button type="submit" className="btn-primary" disabled={loading} style={{ marginTop: '0.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '-0.35rem' }}>
+              <button
+                type="button"
+                onClick={() => switchMode('forgot')}
+                style={{
+                  width: 'auto',
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#8b5cf6',
+                  fontSize: '0.82rem',
+                  padding: 0,
+                  cursor: 'pointer'
+                }}
+              >
+                Forgot password?
+              </button>
+            </div>
+            <button type="submit" className="btn-primary" disabled={loading}>
               {loading ? 'Authenticating...' : 'Log In'}
             </button>
           </form>
-        ) : signupStage === 'details' ? (
-          <form onSubmit={handleSendOtp} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        )}
+
+        {/* SIGNUP FORM */}
+        {authMode === 'signup' && stage === 'details' && (
+          <form onSubmit={handleSendSignupOtp} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <input
               type="email"
               placeholder="Email Address"
@@ -254,8 +327,10 @@ export default function Auth({ onLoginSuccess }) {
               {loading ? 'Sending Code...' : 'Sign Up'}
             </button>
           </form>
-        ) : (
-          <form onSubmit={handleVerifyOtp} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        )}
+
+        {authMode === 'signup' && stage === 'otp' && (
+          <form onSubmit={handleVerifySignupOtp} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <input
               type="text"
               placeholder="6-digit OTP"
@@ -270,7 +345,7 @@ export default function Auth({ onLoginSuccess }) {
             </button>
             <button
               type="button"
-              onClick={() => { setSignupStage('details'); setError(''); setMessage(''); }}
+              onClick={() => { setStage('details'); setError(''); setMessage(''); }}
               style={{
                 width: 'auto',
                 alignSelf: 'center',
@@ -282,8 +357,7 @@ export default function Auth({ onLoginSuccess }) {
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: '0.35rem',
-                marginTop: '0.15rem'
+                gap: '0.35rem'
               }}
             >
               <ArrowLeft size={15} /> Change email address
@@ -291,7 +365,89 @@ export default function Auth({ onLoginSuccess }) {
           </form>
         )}
 
-        {/* Centered Single-Line Bottom Mode Switcher */}
+        {/* FORGOT PASSWORD FORM */}
+        {authMode === 'forgot' && stage === 'details' && (
+          <form onSubmit={handleSendResetOtp} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <input
+              type="email"
+              placeholder="Registered Email Address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+            <button type="submit" className="btn-primary" disabled={loading}>
+              {loading ? 'Sending Reset Code...' : 'Send Reset Code'}
+            </button>
+          </form>
+        )}
+
+        {authMode === 'forgot' && stage === 'otp' && (
+          <form onSubmit={handleConfirmPasswordReset} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <input
+              type="text"
+              placeholder="6-digit Reset Code"
+              value={otp}
+              onChange={(e) => setOtp(e.target.value)}
+              required
+              maxLength={6}
+              style={{ textAlign: 'center', letterSpacing: '4px', fontSize: '1.2rem' }}
+            />
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                placeholder="New Password (min 6 chars)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                minLength={6}
+                style={{ width: '100%', paddingRight: '2.6rem' }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                style={{
+                  position: 'absolute',
+                  right: '0.75rem',
+                  width: 'auto',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  padding: '0.2rem',
+                  display: 'inline-flex',
+                  alignItems: 'center'
+                }}
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
+            <button type="submit" className="btn-primary" disabled={loading}>
+              <Key size={18} /> {loading ? 'Updating Password...' : 'Reset Password'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setStage('details'); setError(''); setMessage(''); }}
+              style={{
+                width: 'auto',
+                alignSelf: 'center',
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-muted)',
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.35rem'
+              }}
+            >
+              <ArrowLeft size={15} /> Resend or change email
+            </button>
+          </form>
+        )}
+
+        {/* BOTTOM MODE SWITCHER */}
         <div style={{
           marginTop: '1.5rem',
           paddingTop: '1.25rem',
@@ -303,12 +459,12 @@ export default function Auth({ onLoginSuccess }) {
           fontSize: '0.9rem',
           color: 'var(--text-muted)'
         }}>
-          {isLoginView ? (
+          {authMode === 'login' ? (
             <>
               <span>Don&apos;t have an account?</span>
               <button
                 type="button"
-                onClick={() => switchAuthMode(false)}
+                onClick={() => switchMode('signup')}
                 style={{
                   width: 'auto',
                   display: 'inline-flex',
@@ -329,10 +485,10 @@ export default function Auth({ onLoginSuccess }) {
             </>
           ) : (
             <>
-              <span>Already have an account?</span>
+              <span>Remembered your password?</span>
               <button
                 type="button"
-                onClick={() => switchAuthMode(true)}
+                onClick={() => switchMode('login')}
                 style={{
                   width: 'auto',
                   display: 'inline-flex',

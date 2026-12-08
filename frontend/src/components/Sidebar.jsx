@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { uploadFile, deleteFile, deleteWorkspace } from '../api';
+import { uploadFile, deleteFile, deleteWorkspace, fetchUploadStatus } from '../api';
 import {
   BookOpen,
   Plus,
@@ -17,10 +17,10 @@ import {
 } from 'lucide-react';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://project-veda-new.onrender.com';
 
 export default function Sidebar({
   userEmail,
+  displayName,
   inventory,
   activeSubject,
   setActiveSubject,
@@ -46,7 +46,6 @@ export default function Sidebar({
     ? inventory[activeSubject].filter((file) => !hiddenFiles.includes(file))
     : [];
 
-  // Map jobs by filename for quick status lookup
   const jobMap = {};
   for (const job of ingestionJobs) {
     if (!hiddenFiles.includes(job.filename)) {
@@ -54,7 +53,6 @@ export default function Sidebar({
     }
   }
 
-  // Merge indexed files + in-flight/failed jobs so newly queued files appear immediately
   const combinedFileNames = Array.from(
     new Set([
       ...indexedFiles,
@@ -74,13 +72,7 @@ export default function Sidebar({
       return;
     }
     try {
-      const params = new URLSearchParams({
-        user_email: userEmail,
-        subject: activeSubject
-      });
-      const res = await fetch(`${API_BASE_URL}/api/upload/status?${params.toString()}`);
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await fetchUploadStatus(userEmail, activeSubject);
       const jobs = data.jobs || [];
       setIngestionJobs(jobs);
 
@@ -96,13 +88,11 @@ export default function Sidebar({
     }
   }, [userEmail, activeSubject, refreshInventory]);
 
-  // Fetch statuses on workspace switch
   useEffect(() => {
     hadActiveJobsRef.current = false;
     fetchJobStatuses();
   }, [fetchJobStatuses]);
 
-  // Poll every 2.5s only while background jobs are queued or processing
   useEffect(() => {
     if (!hasActiveJobs) return;
     const interval = setInterval(fetchJobStatuses, 2500);
@@ -190,7 +180,7 @@ export default function Sidebar({
         await deleteFile(userEmail, activeSubject, filename);
         await new Promise((resolve) => setTimeout(resolve, 400));
         await refreshInventory();
-      } catch (err) {
+      } catch {
         alert('Failed to delete the file.');
         setHiddenFiles((prev) => prev.filter((f) => f !== filename));
       }
@@ -208,7 +198,7 @@ export default function Sidebar({
         }
         await new Promise((resolve) => setTimeout(resolve, 300));
         await refreshInventory();
-      } catch (err) {
+      } catch {
         alert('Failed to delete the workspace.');
       }
     }
@@ -223,7 +213,6 @@ export default function Sidebar({
       flexDirection: 'column',
       height: '100dvh'
     }}>
-      {/* Brand & Account Header */}
       <div style={{ padding: '1.25rem 1.25rem 1rem', borderBottom: '1px solid var(--border)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.25rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
@@ -255,21 +244,32 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* User Pill */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.45rem',
-          background: 'var(--bg-dark)',
-          padding: '0.45rem 0.65rem',
-          borderRadius: '7px',
-          margin: '0.85rem 0',
-          border: '1px solid var(--border)'
-        }}>
+        <div
+          onClick={onOpenSettings}
+          title={displayName ? `${displayName} (${userEmail}) — Click to edit profile` : `${userEmail} — Click to set display name`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            background: 'var(--bg-dark)',
+            padding: '0.5rem 0.65rem',
+            borderRadius: '7px',
+            margin: '0.85rem 0',
+            border: '1px solid var(--border)',
+            cursor: 'pointer'
+          }}
+        >
           <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#10b981', flexShrink: 0 }} />
-          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={userEmail}>
-            {userEmail}
-          </p>
+          <div style={{ overflow: 'hidden', flex: 1 }}>
+            <p style={{ fontSize: '0.8rem', fontWeight: displayName ? '600' : '400', color: displayName ? 'var(--text-main)' : 'var(--text-muted)', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {displayName || userEmail}
+            </p>
+            {displayName && (
+              <p style={{ fontSize: '0.67rem', color: 'var(--text-muted)', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {userEmail}
+              </p>
+            )}
+          </div>
         </div>
 
         <div style={{ display: 'flex', gap: '0.5rem' }}>
@@ -314,7 +314,6 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* Workspaces List */}
       <div style={{ padding: '1.15rem 1rem', flex: 1, overflowY: 'auto' }}>
         <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1.25rem' }}>
           <input
@@ -436,7 +435,6 @@ export default function Sidebar({
         )}
       </div>
 
-      {/* Knowledge Base & Custom Dropzone */}
       {activeSubject && (
         <div style={{ padding: '1.15rem', borderTop: '1px solid var(--border)', background: 'var(--bg-dark)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
@@ -536,7 +534,6 @@ export default function Sidebar({
             })}
           </div>
 
-          {/* Hidden Native File Input */}
           <input
             ref={fileInputRef}
             type="file"
@@ -547,7 +544,6 @@ export default function Sidebar({
             style={{ display: 'none' }}
           />
 
-          {/* Custom Styled Interactive Dropzone */}
           <div
             onClick={() => !uploading && fileInputRef.current?.click()}
             onDragOver={handleDragOver}
