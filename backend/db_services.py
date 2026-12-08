@@ -121,21 +121,39 @@ def replace_chat_history(user_email, subject, messages):
 # 💥 NEWLY RESTORED FUNCTIONS NEEDED BY MAIN.PY
 # -------------------------------------------------------------------
 
-def get_inventory(user_email: str):
-    """Fetches unique workspaces/subjects for the sidebar."""
+def get_inventory(user_email: str) -> dict:
     supabase = get_supabase()
-    response = supabase.table("veda_documents").select("subject, source").eq("user_email", user_email).execute()
-    
     inventory = {}
-    for row in response.data:
-        subj = row['subject']
-        src = row['source']
-        if subj not in inventory:
-            inventory[subj] = set()
-        inventory[subj].add(src)
-        
-    # Convert sets back to lists for JSON serialization
-    return {k: list(v) for k, v in inventory.items()}
+
+    # 1. Load workspaces & files from uploaded documents
+    docs_res = (
+        supabase.table("veda_documents")
+        .select("subject, source")
+        .eq("user_email", user_email)
+        .execute()
+    )
+    for row in (docs_res.data or []):
+        sub = row.get("subject")
+        src = row.get("source")
+        if not sub:
+            continue
+        inventory.setdefault(sub, [])
+        if src and src not in inventory[sub]:
+            inventory[sub].append(src)
+
+    # 2. Also include workspaces that have chat history (e.g., screenshot-only chats)
+    chat_res = (
+        supabase.table("chat_history")
+        .select("subject")
+        .eq("email", user_email)
+        .execute()
+    )
+    for row in (chat_res.data or []):
+        sub = row.get("subject")
+        if sub and sub not in inventory:
+            inventory[sub] = []
+
+    return inventory
 
 def load_chat_history(user_email: str, subject: str):
     """Fetches chat history from Supabase."""

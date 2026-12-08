@@ -41,7 +41,12 @@ export default function Sidebar({
   const fileInputRef = useRef(null);
   const hadActiveJobsRef = useRef(false);
 
-  const subjects = Object.keys(inventory || {});
+  const subjects = Array.from(
+    new Set([
+      ...Object.keys(inventory || {}),
+      ...(activeSubject ? [activeSubject] : [])
+    ])
+  );
   const indexedFiles = activeSubject && inventory && inventory[activeSubject]
     ? inventory[activeSubject].filter((file) => !hiddenFiles.includes(file))
     : [];
