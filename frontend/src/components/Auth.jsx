@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   loginUser,
   requestOtp,
@@ -6,7 +6,7 @@ import {
   requestPasswordResetOtp,
   resetPasswordWithOtp
 } from '../api';
-import { Key, Eye, EyeOff, ArrowLeft } from 'lucide-react';
+import { Key, Eye, EyeOff, ArrowLeft, RefreshCw } from 'lucide-react';
 
 export default function Auth({ onLoginSuccess }) {
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'signup' | 'forgot'
@@ -18,6 +18,22 @@ export default function Auth({ onLoginSuccess }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
+  const applyCooldownFromError = (errMessage) => {
+    const match = String(errMessage || '').match(/wait\s+(\d+)s/i);
+    if (match) {
+      setCooldown(Number(match[1]));
+    }
+  };
 
   const switchMode = (nextMode) => {
     setAuthMode(nextMode);
@@ -27,6 +43,7 @@ export default function Auth({ onLoginSuccess }) {
     setOtp('');
     setPassword('');
     setShowPassword(false);
+    setCooldown(0);
   };
 
   const handleLogin = async (e) => {
@@ -44,7 +61,8 @@ export default function Auth({ onLoginSuccess }) {
   };
 
   const handleSendSignupOtp = async (e) => {
-    e.preventDefault();
+    if (e) e.preventDefault();
+    if (cooldown > 0) return;
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
@@ -53,11 +71,13 @@ export default function Auth({ onLoginSuccess }) {
     setError('');
     setMessage('');
     try {
-      await requestOtp(email, password);
+      const res = await requestOtp(email, password);
       setMessage('✅ Verification code sent to your email!');
+      setCooldown(res?.cooldown_seconds || 60);
       setStage('otp');
     } catch (err) {
       setError(err.message);
+      applyCooldownFromError(err.message);
     } finally {
       setLoading(false);
     }
@@ -75,6 +95,7 @@ export default function Auth({ onLoginSuccess }) {
       setOtp('');
       setPassword('');
       setShowPassword(false);
+      setCooldown(0);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -83,16 +104,19 @@ export default function Auth({ onLoginSuccess }) {
   };
 
   const handleSendResetOtp = async (e) => {
-    e.preventDefault();
+    if (e) e.preventDefault();
+    if (cooldown > 0) return;
     setLoading(true);
     setError('');
     setMessage('');
     try {
-      await requestPasswordResetOtp(email);
+      const res = await requestPasswordResetOtp(email);
       setMessage('✅ Password reset code sent! Check your inbox.');
+      setCooldown(res?.cooldown_seconds || 60);
       setStage('otp');
     } catch (err) {
       setError(err.message);
+      applyCooldownFromError(err.message);
     } finally {
       setLoading(false);
     }
@@ -114,6 +138,7 @@ export default function Auth({ onLoginSuccess }) {
       setOtp('');
       setPassword('');
       setShowPassword(false);
+      setCooldown(0);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -323,8 +348,8 @@ export default function Auth({ onLoginSuccess }) {
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
-            <button type="submit" className="btn-primary" disabled={loading} style={{ marginTop: '0.25rem' }}>
-              {loading ? 'Sending Code...' : 'Sign Up'}
+            <button type="submit" className="btn-primary" disabled={loading || cooldown > 0} style={{ marginTop: '0.25rem' }}>
+              {loading ? 'Sending Code...' : cooldown > 0 ? `Wait ${cooldown}s...` : 'Sign Up'}
             </button>
           </form>
         )}
@@ -343,25 +368,46 @@ export default function Auth({ onLoginSuccess }) {
             <button type="submit" className="btn-primary" disabled={loading}>
               <Key size={18} /> {loading ? 'Verifying...' : 'Verify & Create Account'}
             </button>
-            <button
-              type="button"
-              onClick={() => { setStage('details'); setError(''); setMessage(''); }}
-              style={{
-                width: 'auto',
-                alignSelf: 'center',
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--text-muted)',
-                fontSize: '0.85rem',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '0.35rem'
-              }}
-            >
-              <ArrowLeft size={15} /> Change email address
-            </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => { setStage('details'); setError(''); setMessage(''); }}
+                style={{
+                  width: 'auto',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  fontSize: '0.82rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  padding: 0
+                }}
+              >
+                <ArrowLeft size={14} /> Change email
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSendSignupOtp()}
+                disabled={loading || cooldown > 0}
+                style={{
+                  width: 'auto',
+                  background: 'transparent',
+                  border: 'none',
+                  color: cooldown > 0 ? 'var(--text-muted)' : '#8b5cf6',
+                  fontSize: '0.82rem',
+                  fontWeight: '600',
+                  cursor: cooldown > 0 ? 'default' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  padding: 0
+                }}
+              >
+                <RefreshCw size={13} /> {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend code'}
+              </button>
+            </div>
           </form>
         )}
 
@@ -375,8 +421,8 @@ export default function Auth({ onLoginSuccess }) {
               onChange={(e) => setEmail(e.target.value)}
               required
             />
-            <button type="submit" className="btn-primary" disabled={loading}>
-              {loading ? 'Sending Reset Code...' : 'Send Reset Code'}
+            <button type="submit" className="btn-primary" disabled={loading || cooldown > 0}>
+              {loading ? 'Sending Reset Code...' : cooldown > 0 ? `Wait ${cooldown}s...` : 'Send Reset Code'}
             </button>
           </form>
         )}
@@ -425,25 +471,46 @@ export default function Auth({ onLoginSuccess }) {
             <button type="submit" className="btn-primary" disabled={loading}>
               <Key size={18} /> {loading ? 'Updating Password...' : 'Reset Password'}
             </button>
-            <button
-              type="button"
-              onClick={() => { setStage('details'); setError(''); setMessage(''); }}
-              style={{
-                width: 'auto',
-                alignSelf: 'center',
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--text-muted)',
-                fontSize: '0.85rem',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '0.35rem'
-              }}
-            >
-              <ArrowLeft size={15} /> Resend or change email
-            </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => { setStage('details'); setError(''); setMessage(''); }}
+                style={{
+                  width: 'auto',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  fontSize: '0.82rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  padding: 0
+                }}
+              >
+                <ArrowLeft size={14} /> Change email
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSendResetOtp()}
+                disabled={loading || cooldown > 0}
+                style={{
+                  width: 'auto',
+                  background: 'transparent',
+                  border: 'none',
+                  color: cooldown > 0 ? 'var(--text-muted)' : '#8b5cf6',
+                  fontSize: '0.82rem',
+                  fontWeight: '600',
+                  cursor: cooldown > 0 ? 'default' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  padding: 0
+                }}
+              >
+                <RefreshCw size={13} /> {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend code'}
+              </button>
+            </div>
           </form>
         )}
 

@@ -172,6 +172,36 @@ def _is_otp_expired(expires_at_str: Optional[str]) -> bool:
         return False
 
 
+def _check_otp_cooldown(supabase, email: str, cooldown_sec: int = 60) -> None:
+    """Blocks duplicate OTP requests within 60s using the existing 10-minute expires_at timestamp."""
+    res = supabase.table("otp_requests").select("expires_at").eq("email", email).execute()
+    if not res.data:
+        return
+    expires_str = res.data[0].get("expires_at")
+    if not expires_str:
+        return
+    try:
+        expires_dt = datetime.fromisoformat(expires_str.replace("Z", "+00:00"))
+        if expires_dt.tzinfo is None:
+            expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+        now_utc = datetime.now(timezone.utc)
+        if now_utc >= expires_dt:
+            supabase.table("otp_requests").delete().eq("email", email).execute()
+            return
+        created_approx = expires_dt - timedelta(minutes=10)
+        elapsed = (now_utc - created_approx).total_seconds()
+        if elapsed < cooldown_sec:
+            remaining = max(1, min(cooldown_sec, int(round(cooldown_sec - elapsed))))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {remaining}s before requesting another code.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+
 def _clean_text_for_tts(raw_text: str) -> str:
     text = re.sub(r"\*\(Sources?:.*?\)\*", "", raw_text, flags=re.IGNORECASE)
     symbol_replacements = [
@@ -243,6 +273,8 @@ def request_otp(req: SignupReq):
     if existing.data:
         raise HTTPException(status_code=400, detail="Account already exists")
 
+    _check_otp_cooldown(supabase, email, cooldown_sec=60)
+
     otp = generate_otp()
     expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
 
@@ -255,7 +287,7 @@ def request_otp(req: SignupReq):
     ).execute()
 
     if send_otp_email(email, otp):
-        return {"message": "OTP sent successfully"}
+        return {"message": "OTP sent successfully", "cooldown_seconds": 60}
     raise HTTPException(status_code=500, detail="Failed to send OTP")
 
 
@@ -298,6 +330,8 @@ def forgot_password(req: ForgotPasswordReq):
     if not existing.data:
         raise HTTPException(status_code=404, detail="No account found with that email address.")
 
+    _check_otp_cooldown(supabase, email, cooldown_sec=60)
+
     otp = generate_otp()
     expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
 
@@ -310,7 +344,11 @@ def forgot_password(req: ForgotPasswordReq):
     ).execute()
 
     if send_otp_email(email, otp):
-        return {"status": "success", "message": "Password reset code sent to your email."}
+        return {
+            "status": "success",
+            "message": "Password reset code sent to your email.",
+            "cooldown_seconds": 60,
+        }
     raise HTTPException(status_code=500, detail="Failed to send password reset code.")
 
 

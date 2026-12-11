@@ -41,7 +41,8 @@ import {
   Share2,
   Link2Off,
   Printer,
-  ImagePlus
+  ImagePlus,
+  Trash2
 } from 'lucide-react';
 
 const MAX_PASTED_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -214,6 +215,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [clearingChat, setClearingChat] = useState(false);
 
   // Pasted / Attached Screenshot State
   const [pastedImage, setPastedImage] = useState(null);
@@ -486,6 +488,37 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
       }
     } catch (err) {
       console.warn('Proactive nudge unavailable:', err);
+    }
+  };
+
+  const handleClearChat = async () => {
+    if (!activeSubject || loading || clearingChat || messages.length === 0) return;
+    if (!window.confirm(`Clear all chat messages in "${activeSubject}"? Your uploaded notes and mastery progress will stay safe.`)) {
+      return;
+    }
+
+    clearTimers();
+    stopAudio();
+    setClearingChat(true);
+    try {
+      await replaceChatHistory(userEmail, activeSubject, []);
+      setMessages([]);
+      setPendingCheckInCard(null);
+      setPastedImage(null);
+      setEditingIndex(null);
+      setProactiveCache(null);
+      setMessageCountSinceCheckIn(0);
+      setLastQuizTime(Date.now());
+      if (storageKey) {
+        try {
+          sessionStorage.removeItem(storageKey);
+        } catch {}
+      }
+      refreshNudge(activeSubject);
+    } catch {
+      alert('Failed to clear chat history. Please check your connection.');
+    } finally {
+      setClearingChat(false);
     }
   };
 
@@ -1417,6 +1450,26 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
             }}
           >
             <Share2 size={15} /> {!isMobile && 'Share'}
+          </button>
+          <button
+            onClick={handleClearChat}
+            disabled={loading || clearingChat || messages.length === 0}
+            title="Clear chat history (keeps uploaded notes & mastery)"
+            style={{
+              width: 'auto',
+              background: 'transparent',
+              border: '1px solid var(--border)',
+              color: messages.length > 0 ? 'var(--danger)' : 'var(--text-muted)',
+              opacity: messages.length === 0 ? 0.45 : 1,
+              padding: '0.5rem',
+              borderRadius: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              cursor: messages.length > 0 && !loading ? 'pointer' : 'default'
+            }}
+          >
+            {clearingChat ? <Loader2 size={15} /> : <Trash2 size={15} />}
           </button>
           <button
             onClick={() => setSnoozeCheckIns((prev) => !prev)}

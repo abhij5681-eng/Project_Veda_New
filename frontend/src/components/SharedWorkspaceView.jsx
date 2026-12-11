@@ -8,10 +8,34 @@ import {
   ArrowRight,
   Loader2,
   AlertCircle,
-  Download
+  Download,
+  Globe
 } from 'lucide-react';
 
+const SHARED_LANGUAGES = [
+  'English',
+  'Malayalam',
+  'Hindi',
+  'Tamil',
+  'Telugu',
+  'Kannada',
+  'Bengali',
+  'Marathi',
+  'Gujarati',
+  'Urdu',
+  'Odia',
+  'Punjabi',
+  'Spanish',
+  'French',
+  'German',
+  'Arabic',
+  'Mandarin',
+  'Japanese'
+];
+
 export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyVeda, onExitShare }) {
+  const langStorageKey = `veda_shared_lang_${shareToken}`;
+
   const [meta, setMeta] = useState(null);
   const [loadingMeta, setLoadingMeta] = useState(true);
   const [metaError, setMetaError] = useState('');
@@ -19,7 +43,20 @@ export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyV
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [cloning, setCloning] = useState(false);
+  const [guestLanguage, setGuestLanguage] = useState(() => {
+    try {
+      return sessionStorage.getItem(langStorageKey) || 'English';
+    } catch {
+      return 'English';
+    }
+  });
   const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(langStorageKey, guestLanguage);
+    } catch {}
+  }, [langStorageKey, guestLanguage]);
 
   useEffect(() => {
     let active = true;
@@ -63,13 +100,19 @@ export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyV
     setStreaming(true);
 
     try {
-      await streamSharedChat(shareToken, question, historySnapshot, (chunk) => {
-        setMessages((prev) => {
-          const last = { ...prev[prev.length - 1] };
-          last.content += chunk;
-          return [...prev.slice(0, -1), last];
-        });
-      });
+      await streamSharedChat(
+        shareToken,
+        question,
+        historySnapshot,
+        (chunk) => {
+          setMessages((prev) => {
+            const last = { ...prev[prev.length - 1] };
+            last.content += chunk;
+            return [...prev.slice(0, -1), last];
+          });
+        },
+        guestLanguage
+      );
     } catch {
       setMessages((prev) => {
         const last = { ...prev[prev.length - 1] };
@@ -127,6 +170,42 @@ export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyV
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <label
+            title="Select study language"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              padding: '0.4rem 0.65rem',
+              borderRadius: '8px',
+              background: 'var(--bg-dark)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-main)',
+              fontSize: '0.8rem'
+            }}
+          >
+            <Globe size={14} color="#8b5cf6" />
+            <select
+              value={guestLanguage}
+              onChange={(e) => setGuestLanguage(e.target.value)}
+              disabled={streaming}
+              style={{
+                background: 'transparent',
+                color: 'var(--text-main)',
+                border: 'none',
+                outline: 'none',
+                fontSize: '0.8rem',
+                cursor: 'pointer'
+              }}
+            >
+              {SHARED_LANGUAGES.map((lang) => (
+                <option key={lang} value={lang} style={{ background: '#111827', color: '#f9fafb' }}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <button
             onClick={handleSaveClick}
             disabled={cloning}
@@ -169,7 +248,7 @@ export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyV
             <Sparkles size={32} color="#8b5cf6" />
             <h3 style={{ margin: 0, fontSize: '1.35rem' }}>Ask Veda About {meta.workspace_id}</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', margin: 0 }}>
-              Ask quick questions here in guest mode, or click <strong>Save & Continue in My Veda</strong> to clone these notes into your account for quizzes and spaced repetition.
+              Ask quick questions here in guest mode ({guestLanguage}), or click <strong>Save & Continue in My Veda</strong> to clone these notes into your account for quizzes and spaced repetition.
             </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.5rem', marginTop: '0.35rem' }}>
               <button
@@ -197,7 +276,8 @@ export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyV
               className={m.role === 'user' ? 'chat-bubble chat-user' : 'chat-bubble chat-veda'}
               style={{
                 backgroundColor: m.role === 'user' ? '#8b5cf6' : undefined,
-                maxWidth: '85%'
+                maxWidth: '85%',
+                whiteSpace: 'pre-wrap'
               }}
             >
               {m.content || (streaming && idx === messages.length - 1 ? <span className="cursor-blink" /> : null)}
@@ -215,7 +295,7 @@ export default function SharedWorkspaceView({ shareToken, userEmail, onSaveToMyV
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-            placeholder={`Ask anything about ${meta.workspace_id}...`}
+            placeholder={`Ask anything about ${meta.workspace_id} in ${guestLanguage}...`}
             disabled={streaming}
           />
           <button

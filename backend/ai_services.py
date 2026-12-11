@@ -32,6 +32,33 @@ def _get_user_display_name(user_email: str) -> str:
     return ""
 
 
+def _extract_pinned_screenshot_context(chat_history: list, recent_window_size: int = 6) -> str:
+    """
+    Pins the latest pasted screenshot breakdown when a thread grows past the 6-message
+    sliding window so Veda retains diagram details without storing base64 in Postgres.
+    """
+    if not chat_history or len(chat_history) <= recent_window_size:
+        return ""
+
+    older = chat_history[:-recent_window_size]
+    for idx in range(len(older) - 1, -1, -1):
+        msg = older[idx]
+        content = msg.get("content") or ""
+        if msg.get("role") == "user" and "[Attached Screenshot]" in content:
+            assistant_analysis = ""
+            if idx + 1 < len(chat_history) and chat_history[idx + 1].get("role") == "assistant":
+                assistant_analysis = (chat_history[idx + 1].get("content") or "").strip()[:2400]
+            user_prompt = content.replace("[Attached Screenshot]", "").strip()[:300]
+            if assistant_analysis:
+                return (
+                    f"EARLIER PASTED SCREENSHOT CONTEXT (PINNED FOR CONTINUITY):\n"
+                    f"- Student's original screenshot request: {user_prompt}\n"
+                    f"- Veda's verified breakdown of the screenshot:\n{assistant_analysis}\n"
+                )
+            break
+    return ""
+
+
 def generate_with_failover_stream(prompt: str, task_type: str = "study_tool"):
     for chunk in llm_router.stream_text(
         task_type=task_type,
@@ -309,7 +336,7 @@ def ask_veda_stream(
     image_bytes: Optional[bytes] = None,
     image_mime: Optional[str] = None,
 ):
-    """Main RAG chat stream supporting text, pasted screenshots, and strict notes-only grounding."""
+    """Main RAG chat stream supporting text, pasted screenshots, long-thread continuity, and strict notes-only grounding."""
     supabase = get_supabase()
     rag_chunks = []
 
@@ -333,13 +360,14 @@ def ask_veda_stream(
         except Exception as e:
             print(f"RAG retrieval warning: {e}")
 
+    raw_history = chat_history or []
     formatted_history = [
         {"role": msg.get("role", "user"), "content": msg.get("content", "")}
-        for msg in (chat_history or [])[-6:]
+        for msg in raw_history[-6:]
         if msg.get("content")
     ]
+    pinned_screenshot_context = _extract_pinned_screenshot_context(raw_history, recent_window_size=6)
 
-    # Block immediately if there are NO notes, NO pasted image, AND NO prior conversation
     if not rag_chunks and not image_bytes and not formatted_history:
         yield (
             f"I don't have any study materials uploaded in **{subject_name}** yet. "
@@ -384,9 +412,11 @@ The student has pasted or attached an image/screenshot directly in chat.
         vision_instruction = f"""
 BEHAVIOR 3: STRICT SCREENSHOT-ONLY SCOPE LOCK (NO SIDEBAR NOTES UPLOADED)
 - No study files are uploaded in the sidebar for "{subject_name}" yet.
-- You may ONLY answer follow-up questions that are DIRECTLY about the screenshot or specific topic already discussed in Recent Conversation.
+- You may ONLY answer follow-up questions that are DIRECTLY about the screenshot or specific topic already discussed in Recent Conversation or Pinned Screenshot Context.
 - STRICT REFUSAL RULE: If the student asks an unrelated general-knowledge or out-of-scope question (anything NOT present in the pasted screenshot or Recent Conversation), DO NOT answer it using outside knowledge. Politely state in {language} that you can only answer questions from their uploaded notes or pasted screenshots, and remind them to upload notes for that topic in the left sidebar's Knowledge Base.
 """
+
+    pinned_block = f"\n{pinned_screenshot_context}\n" if pinned_screenshot_context else ""
 
     system_prompt = f"""You are Veda, an experienced, warm, and adaptive human-like AI tutor for the subject workspace "{subject_name}".
 {learner_identity_line}
@@ -396,13 +426,13 @@ Under NO circumstances are you allowed to tell the student to "stick to English.
 Even though the Grounded Syllabus Context or image may be written in English, you MUST translate your answers and explanations into {language}.
 
 {adaptive_block}
-
+{pinned_block}
 BEHAVIOR 1: CONVERSATIONAL & MENTORSHIP
 If the student is greeting you on a fresh session, asking what to study next, or chatting casually, respond like a supportive personal mentor in {language}—proactively referencing their weak, due-for-review, or untested concepts from the Adaptive Pedagogy Profile when helpful. Do not include citations for casual greetings.
 
 BEHAVIOR 2: STRICT NOTES-ONLY GROUNDING (ZERO OUTSIDE KNOWLEDGE)
 - NEVER answer factual or academic questions from general outside knowledge.
-- Answer ONLY using the Grounded Syllabus Context provided, the currently attached screenshot, or a direct follow-up to a screenshot already discussed in Recent Conversation.
+- Answer ONLY using the Grounded Syllabus Context provided, the currently attached screenshot, or a direct follow-up to a screenshot already discussed in Recent Conversation / Pinned Screenshot Context.
 - If a question is outside the Grounded Syllabus Context (or outside the pasted screenshot when no notes are uploaded), politely refuse in {language} and tell the student to upload relevant notes in the left sidebar's Knowledge Base.
 {vision_instruction}
 CITATION INSTRUCTION (FOR BEHAVIOR 2 ONLY):
