@@ -15,6 +15,7 @@ router = APIRouter(prefix="/api/knowledge", tags=["Knowledge Base"])
 
 VISION_MODEL = os.getenv("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite")
 EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024  # Matches /api/chat/stream 5 MB limit
 ALLOWED_IMAGE_TYPES = {
     "image/png",
@@ -99,15 +100,15 @@ def extract_notes_from_screenshot(
     return (response.text or "").strip()
 
 
-def generate_768d_embeddings(chunks: List[str]) -> List[List[float]]:
-    """Generates 768-dimensional document embeddings via gemini-embedding-001."""
+def generate_embeddings(chunks: List[str]) -> List[List[float]]:
+    """Generates 384-dimensional document embeddings via gemini-embedding-001."""
     client = _get_gemini_client()
     embed_response = client.models.embed_content(
         model=EMBEDDING_MODEL,
         contents=chunks,
         config=types.EmbedContentConfig(
             task_type="RETRIEVAL_DOCUMENT",
-            output_dimensionality=768,
+            output_dimensionality=EMBEDDING_DIMENSIONS,
         ),
     )
 
@@ -191,7 +192,7 @@ async def save_screenshot_to_knowledge_base(
         raise HTTPException(status_code=422, detail="Extracted note produced zero indexable chunks.")
 
     try:
-        vectors = generate_768d_embeddings(chunks)
+        vectors = generate_embeddings(chunks)
     except Exception as exc:
         raise HTTPException(
             status_code=502,
