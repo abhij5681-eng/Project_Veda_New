@@ -48,6 +48,82 @@ import {
 
 const MAX_PASTED_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
+const SUBSCRIPT_MAP = {
+  '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
+  '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
+  '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
+  'a': 'ₐ', 'e': 'ₑ', 'h': 'ₕ', 'i': 'ᵢ', 'j': 'ⱼ',
+  'k': 'ₖ', 'l': 'ₗ', 'm': 'ₘ', 'n': 'ₙ', 'o': 'ₒ',
+  'p': 'ₚ', 'r': 'ᵣ', 's': 'ₛ', 't': 'ₜ', 'u': 'ᵤ',
+  'v': 'ᵥ', 'x': 'ₓ'
+};
+
+const SUPERSCRIPT_MAP = {
+  '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+  '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+  '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
+  'n': 'ⁿ', 'i': 'ⁱ'
+};
+
+const toSubscript = (s) =>
+  String(s).split('').map((ch) => SUBSCRIPT_MAP[ch] || ch).join('');
+
+const toSuperscript = (s) =>
+  String(s).split('').map((ch) => SUPERSCRIPT_MAP[ch] || ch).join('');
+
+const cleanLatexExpr = (expr) =>
+  String(expr || '')
+    .replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|ce)\{([^{}]*)\}/g, '$1')
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
+    .replace(/\\sqrt\{([^{}]+)\}/g, '√($1)')
+    .replace(/\\rightarrow|\\to/g, '→')
+    .replace(/\\leftarrow/g, '←')
+    .replace(/\\leftrightarrow/g, '↔')
+    .replace(/\\Rightarrow/g, '⇒')
+    .replace(/\\Leftarrow/g, '⇐')
+    .replace(/\\Leftrightarrow/g, '⇔')
+    .replace(/\\ge|\\geq/g, '≥')
+    .replace(/\\le|\\leq/g, '≤')
+    .replace(/\\neq|\\ne/g, '≠')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\times/g, '×')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\div/g, '÷')
+    .replace(/\\pm/g, '±')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\degree|\^\\circ/g, '°')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\gamma/g, 'γ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\lambda/g, 'λ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\sigma/g, 'σ')
+    .replace(/\\omega/g, 'ω')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/_\{([^{}]+)\}/g, (_, g) => toSubscript(g))
+    .replace(/_([0-9a-zA-Z+\-=()])/g, (_, g) => toSubscript(g))
+    .replace(/\^\{([^{}]+)\}/g, (_, g) => toSuperscript(g))
+    .replace(/\^([0-9ni+\-=()])/g, (_, g) => toSuperscript(g))
+    .replace(/[{}]/g, '')
+    .trim();
+
+const sanitizeMathSymbols = (str) =>
+  String(str || '')
+    .replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => cleanLatexExpr(expr))
+    .replace(/\$([^$\n]+?)\$/g, (_, expr) => cleanLatexExpr(expr))
+    .replace(/\\rightarrow/g, '→')
+    .replace(/\\leftarrow/g, '←')
+    .replace(/\\leftrightarrow/g, '↔')
+    .replace(/\\Rightarrow/g, '⇒')
+    .replace(/\\ge/g, '≥')
+    .replace(/\\le/g, '≤')
+    .replace(/\\neq/g, '≠')
+    .replace(/\\times/g, '×');
+
 const escapeHtml = (str) =>
   String(str || '')
     .replace(/&/g, '&amp;')
@@ -66,7 +142,7 @@ const markdownToPrintHtml = (mdText) => {
       continue;
     }
     const fmt = (s) =>
-      escapeHtml(s)
+      escapeHtml(sanitizeMathSymbols(s))
         .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
         .replace(/`(.+?)`/g, '<code>$1</code>')
         .replace(/\*(.+?)\*/g, '<em>$1</em>');
@@ -626,17 +702,6 @@ export default function ChatInterface({
       if (idleFallbackRef.current) clearTimeout(idleFallbackRef.current);
     };
   }, [activeSubject, userEmail, messages.length, snoozeCheckIns, proactiveCache, language]);
-
-  const sanitizeMathSymbols = (str) =>
-    str
-      .replace(/\$\\rightarrow\$/g, '→')
-      .replace(/\$\\leftarrow\$/g, '←')
-      .replace(/\$\\leftrightarrow\$/g, '↔')
-      .replace(/\$\\Rightarrow\$/g, '⇒')
-      .replace(/\$\\ge\$/g, '≥')
-      .replace(/\$\\le\$/g, '≤')
-      .replace(/\$\\neq\$/g, '≠')
-      .replace(/\$\\times\$/g, '×');
 
   const renderInlineFormatting = (text) => {
     if (!text) return null;
@@ -1343,7 +1408,7 @@ export default function ChatInterface({
             ) : quizData ? (
               <>
                 <p style={{ color: 'var(--text-main)', fontSize: '1.1rem', lineHeight: '1.5' }}>
-                  {quizData.question}
+                  {sanitizeMathSymbols(quizData.question)}
                 </p>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -1396,7 +1461,7 @@ export default function ChatInterface({
                           fontWeight: '500'
                         }}
                       >
-                        {opt}
+                        {sanitizeMathSymbols(opt)}
                       </button>
                     );
                   })}
@@ -1405,7 +1470,7 @@ export default function ChatInterface({
                 {selectedOption && (
                   <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: '8px', background: selectedOption === quizData.correct_answer ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444'}` }}>
                     <p style={{ color: selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444', fontWeight: '600' }}>
-                      {selectedOption === quizData.correct_answer ? '✨ Correct! Mastery score & next review interval updated.' : `❌ Incorrect. The correct answer is: ${quizData.correct_answer}`}
+                      {selectedOption === quizData.correct_answer ? '✨ Correct! Mastery score & next review interval updated.' : `❌ Incorrect. The correct answer is: ${sanitizeMathSymbols(quizData.correct_answer)}`}
                     </p>
                   </div>
                 )}
