@@ -13,6 +13,8 @@ from security import require_auth_user
 
 router = APIRouter(prefix="/api/knowledge", tags=["Knowledge Base"])
 
+VISION_MODEL = os.getenv("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite")
+EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024  # Matches /api/chat/stream 5 MB limit
 ALLOWED_IMAGE_TYPES = {
     "image/png",
@@ -76,7 +78,7 @@ def extract_notes_from_screenshot(
     mime_type: str,
     subject: str,
 ) -> str:
-    """Uses Gemini 2.5 Flash Vision to transcribe a study screenshot into clean Markdown."""
+    """Uses Gemini Vision to transcribe a study screenshot into clean Markdown."""
     client = _get_gemini_client()
     prompt = (
         f"You are an academic knowledge-base indexer for the subject '{subject}'. "
@@ -88,7 +90,7 @@ def extract_notes_from_screenshot(
     )
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model=VISION_MODEL,
         contents=[
             types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
             prompt,
@@ -101,7 +103,7 @@ def generate_768d_embeddings(chunks: List[str]) -> List[List[float]]:
     """Generates 768-dimensional document embeddings via gemini-embedding-001."""
     client = _get_gemini_client()
     embed_response = client.models.embed_content(
-        model="gemini-embedding-001",
+        model=EMBEDDING_MODEL,
         contents=chunks,
         config=types.EmbedContentConfig(
             task_type="RETRIEVAL_DOCUMENT",
