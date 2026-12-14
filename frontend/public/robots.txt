@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://project-veda-taupe.vercel.app/sitemap.xml
