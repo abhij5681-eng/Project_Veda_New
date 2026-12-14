@@ -146,6 +146,35 @@ export async function uploadFile(userEmail, subject, file) {
   return res.json();
 }
 
+export async function saveScreenshotToKnowledgeBase(
+  userEmail,
+  subject,
+  imageBase64,
+  imageMime = "image/png",
+  noteTitle = ""
+) {
+  const formData = new FormData();
+  formData.append("user_email", userEmail);
+  formData.append("subject", subject);
+  formData.append("note_title", noteTitle.trim());
+  formData.append("image_base64", imageBase64);
+  formData.append("image_mime", imageMime || "image/png");
+
+  const res = await fetch(`${API_BASE}/knowledge/save-screenshot`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  checkAuthStatus(res);
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || "Failed to save screenshot to Knowledge Base.");
+  }
+
+  return data;
+}
+
 export async function fetchUploadStatus(userEmail, subject) {
   const params = new URLSearchParams({ user_email: userEmail, subject });
   const res = await fetch(`${API_BASE}/upload/status?${params.toString()}`, {

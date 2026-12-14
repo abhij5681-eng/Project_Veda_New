@@ -307,6 +307,7 @@ export default function App() {
             onOpenSidebar={() => setSidebarOpen(true)}
             chatColor={chatColor}
             language={language}
+            onKnowledgeUpdated={() => refreshInventoryForUser(userEmail)}
           />
         )}
       </div>

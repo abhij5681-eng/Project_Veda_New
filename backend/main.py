@@ -36,6 +36,7 @@ from ai_services import (
 )
 from quiz_services import router as quiz_router
 from document_parser import SUPPORTED_EXTENSIONS
+from screenshot_kb import router as screenshot_kb_router
 
 app = FastAPI(title="Project Veda API")
 
@@ -58,6 +59,7 @@ app.add_middleware(
 )
 
 app.include_router(quiz_router)
+app.include_router(screenshot_kb_router)
 
 
 # --- REQUEST MODELS ---

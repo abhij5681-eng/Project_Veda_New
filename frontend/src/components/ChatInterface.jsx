@@ -14,6 +14,7 @@ import {
   createShareLink,
   revokeShareLink
 } from '../api';
+import SaveScreenshotToNotesButton from './SaveScreenshotToNotesButton';
 import {
   Send,
   ScrollText,
@@ -211,7 +212,15 @@ const formatNextReviewLabel = (concept) => {
   return `In ${diffDays}d`;
 };
 
-export default function ChatInterface({ userEmail, activeSubject, isMobile, onOpenSidebar, chatColor, language }) {
+export default function ChatInterface({
+  userEmail,
+  activeSubject,
+  isMobile,
+  onOpenSidebar,
+  chatColor,
+  language,
+  onKnowledgeUpdated
+}) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -800,7 +809,13 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
     const targetSubject = activeSubject;
     setMessages((prev) => [
       ...prev,
-      { role: 'user', content: userQ, imagePreview: attachedImg?.dataUrl || null },
+      {
+        role: 'user',
+        content: userQ,
+        imagePreview: attachedImg?.dataUrl || null,
+        imageBase64: attachedImg?.base64 || null,
+        imageMime: attachedImg?.mimeType || 'image/png'
+      },
       { role: 'assistant', content: '' }
     ]);
     setLoading(true);
@@ -1636,7 +1651,7 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                     </div>
                   </div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.25rem', maxWidth: '80%' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.35rem', maxWidth: '80%' }}>
                     <div className="chat-bubble chat-user" style={{ backgroundColor: chatColor, color: '#ffffff' }}>
                       {m.imagePreview && (
                         <img
@@ -1654,12 +1669,28 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
                       )}
                       {formatMessage(m.content)}
                     </div>
-                    <button
-                      onClick={() => { setEditingIndex(i); setEditValue(m.content); }}
-                      style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}
-                    >
-                      <Pencil size={12} /> Edit
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      {m.imageBase64 && (
+                        <SaveScreenshotToNotesButton
+                          userEmail={userEmail}
+                          subject={activeSubject}
+                          imageBase64={m.imageBase64}
+                          imageMime={m.imageMime || 'image/png'}
+                          chatColor={chatColor}
+                          onSaved={() => {
+                            if (typeof onKnowledgeUpdated === 'function') {
+                              onKnowledgeUpdated();
+                            }
+                          }}
+                        />
+                      )}
+                      <button
+                        onClick={() => { setEditingIndex(i); setEditValue(m.content); }}
+                        style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0', display: 'flex', alignItems: 'center', gap: '0.25rem', cursor: 'pointer' }}
+                      >
+                        <Pencil size={12} /> Edit
+                      </button>
+                    </div>
                   </div>
                 )
               ) : (
@@ -1820,34 +1851,47 @@ export default function ChatInterface({ userEmail, activeSubject, isMobile, onOp
         </div>
       )}
 
-      {/* INPUT BAR WITH CTRL+V SCREENSHOT PASTE & ATTACH */}
+      {/* INPUT BAR WITH CTRL+V SCREENSHOT PASTE, ATTACH & SAVE TO NOTES */}
       <div style={{ flexShrink: 0, padding: isMobile ? '1rem' : '1.25rem 2rem', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
         <div style={{ maxWidth: '800px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
           {pastedImage && (
             <div style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '0.6rem',
+              gap: '0.75rem',
               alignSelf: 'flex-start',
               background: 'var(--bg-dark)',
               border: `1px solid ${chatColor}`,
               borderRadius: '10px',
-              padding: '0.4rem 0.6rem'
+              padding: '0.5rem 0.7rem',
+              flexWrap: 'wrap'
             }}>
               <img
                 src={pastedImage.dataUrl}
                 alt="Preview"
-                style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '6px' }}
+                style={{ width: '52px', height: '52px', objectFit: 'cover', borderRadius: '6px' }}
               />
               <div style={{ fontSize: '0.78rem', color: 'var(--text-main)' }}>
                 <div style={{ fontWeight: '600' }}>Screenshot attached</div>
-                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Ask a question or press Enter</div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Ask a question or index straight to Notes</div>
+                <SaveScreenshotToNotesButton
+                  userEmail={userEmail}
+                  subject={activeSubject}
+                  imageBase64={pastedImage.base64}
+                  imageMime={pastedImage.mimeType}
+                  chatColor={chatColor}
+                  onSaved={() => {
+                    if (typeof onKnowledgeUpdated === 'function') {
+                      onKnowledgeUpdated();
+                    }
+                  }}
+                />
               </div>
               <button
                 type="button"
                 onClick={() => setPastedImage(null)}
                 title="Remove image"
-                style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', padding: '0.25rem', borderRadius: '6px' }}
+                style={{ width: 'auto', background: 'transparent', color: 'var(--text-muted)', padding: '0.25rem', borderRadius: '6px', alignSelf: 'flex-start' }}
               >
                 <X size={15} />
               </button>
