@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import os
@@ -11,7 +12,7 @@ load_dotenv()
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 import edge_tts
 
@@ -60,6 +61,34 @@ app.add_middleware(
 
 app.include_router(quiz_router)
 app.include_router(screenshot_kb_router)
+
+
+# --- SYSTEM HEALTH PROBES ---
+@app.get("/health", tags=["System"])
+async def health_check():
+    """Lightweight liveness probe for Render and cold-start wake-up checks."""
+    return {
+        "status": "ok",
+        "service": "project-veda-backend",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/health/ready", tags=["System"])
+async def readiness_check():
+    """Verifies Supabase connectivity with a 3-second timeout."""
+    def _ping_db():
+        supabase = get_supabase()
+        supabase.table("custom_users").select("email").limit(1).execute()
+
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_ping_db), timeout=3.0)
+        return {"status": "ready", "database": "connected"}
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "degraded", "database": "unreachable"},
+        )
 
 
 # --- REQUEST MODELS ---
@@ -872,11 +901,11 @@ FORMATTING & PEDAGOGY RULES:
 3. Use clean Markdown headings (`#`, `##`, `###`), bullet points (`-`), numbered steps (`1.`), and inline code ticks (`` ` ``). NEVER output raw LaTeX `$` commands like `$\rightarrow$`—use Unicode arrows (`→`, `←`, `↔`) instead.
 4. STRICT RAG GROUNDING: Every definition, step, example, and trap MUST come strictly from the Uploaded Notes below. Never invent outside facts or pad sections if the notes are brief.
 5. Organize dynamically based on telemetry (omit a tier if its concept list is "None"):
-   - **If Weak Concepts exist:** Start with `## Priority Remediation (Weak Areas)` providing step-by-step intuitive breakdowns, concrete examples from the notes, and a **Common Exam/Viva Trap** for each weak concept.
-   - **If Moderate or Untested Concepts exist:** Include `## Core Concept Roadmap` covering those concepts with clear definitions, key steps/comparisons, and practical takeaways from the notes.
-   - **If Strong Concepts exist:** Include `## Rapid Revision Cheat Sheet (Mastered)` with concise bullet points and edge cases so the student skips redundant basics.
-   - **If no concepts were extracted yet:** Organize into `## Main Themes`, `## Core Concepts`, and `## Critical Takeaways`.
-   - End with `## Quick Active-Recall Check` containing 2 short self-check questions grounded in the notes. Format each answer on its own line starting strictly with `- Answer: ` (do not wrap it in parentheses).
+  - **If Weak Concepts exist:** Start with `## Priority Remediation (Weak Areas)` providing step-by-step intuitive breakdowns, concrete examples from the notes, and a **Common Exam/Viva Trap** for each weak concept.
+  - **If Moderate or Untested Concepts exist:** Include `## Core Concept Roadmap` covering those concepts with clear definitions, key steps/comparisons, and practical takeaways from the notes.
+  - **If Strong Concepts exist:** Include `## Rapid Revision Cheat Sheet (Mastered)` with concise bullet points and edge cases so the student skips redundant basics.
+  - **If no concepts were extracted yet:** Organize into `## Main Themes`, `## Core Concepts`, and `## Critical Takeaways`.
+  - End with `## Quick Active-Recall Check` containing 2 short self-check questions grounded in the notes. Format each answer on its own line starting strictly with `- Answer: ` (do not wrap it in parentheses).
 
 Uploaded Notes ({req.subject}):
 {subject_text[:30000]}"""

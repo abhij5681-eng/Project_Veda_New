@@ -5,6 +5,7 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY || import.meta.env.VITE_S
 export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const API_BASE = "https://project-veda-new.onrender.com/api";
+const ROOT_BASE = API_BASE.replace(/\/api$/, "");
 const ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
 
 export function getAuthToken() {
@@ -31,6 +32,27 @@ function checkAuthStatus(res) {
     clearAuthToken();
     window.dispatchEvent(new Event('veda-auth-expired'));
   }
+}
+
+export async function wakeBackendIfAsleep(maxAttempts = 8, delayMs = 4000) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch(`${ROOT_BASE}/health`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      clearTimeout(timer);
+      if (res.ok) return true;
+    } catch {
+      // Backend still waking up on Render
+    }
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return false;
 }
 
 export async function loginUser(email, password) {
@@ -103,17 +125,47 @@ export async function resetPasswordWithOtp(email, otp, newPassword) {
   return res.json();
 }
 
-export async function getInventory(userEmail) {
-  const res = await fetch(`${API_BASE}/inventory/${encodeURIComponent(userEmail)}`, {
-    headers: authHeaders({
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
-      'Pragma': 'no-cache',
-      'Expires': '0'
-    })
-  });
-  checkAuthStatus(res);
-  if (!res.ok) throw new Error("Failed to load inventory");
-  return res.json();
+export async function getInventory(userEmail, onWakingChange = null) {
+  const fetchOnce = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(`${API_BASE}/inventory/${encodeURIComponent(userEmail)}`, {
+        signal: controller.signal,
+        headers: authHeaders({
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache',
+          'Expires': '0'
+        })
+      });
+      clearTimeout(timer);
+      checkAuthStatus(res);
+      if (res.status === 401) {
+        const err = new Error("Session expired");
+        err.isAuthError = true;
+        throw err;
+      }
+      if (!res.ok) throw new Error("Failed to load inventory");
+      return res.json();
+    } catch (err) {
+      clearTimeout(timer);
+      throw err;
+    }
+  };
+
+  try {
+    return await fetchOnce();
+  } catch (firstErr) {
+    if (firstErr.isAuthError) throw firstErr;
+    if (onWakingChange) onWakingChange(true);
+    try {
+      const awake = await wakeBackendIfAsleep();
+      if (!awake) throw firstErr;
+      return await fetchOnce();
+    } finally {
+      if (onWakingChange) onWakingChange(false);
+    }
+  }
 }
 
 export async function uploadFile(userEmail, subject, file) {

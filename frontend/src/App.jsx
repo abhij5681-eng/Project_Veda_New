@@ -1,10 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Auth from './components/Auth';
 import Sidebar from './components/Sidebar';
 import ChatInterface from './components/ChatInterface';
 import Settings from './components/Settings';
 import SharedWorkspaceView from './components/SharedWorkspaceView';
-import { getInventory, getUserPreferences, updateUserPreferences, cloneSharedWorkspace } from './api';
+import {
+  getInventory,
+  getUserPreferences,
+  updateUserPreferences,
+  cloneSharedWorkspace,
+  getAuthToken,
+  clearAuthToken
+} from './api';
 import SessionGuardian from './components/SessionGuardian';
 
 const DEFAULT_PREFS = {
@@ -21,16 +28,27 @@ const getSavedPref = (email, key, fallback) => {
   return val !== null ? val : fallback;
 };
 
+const getValidInitialUser = () => {
+  const savedUser = localStorage.getItem('veda_user');
+  const token = getAuthToken();
+  if (savedUser && !token) {
+    localStorage.removeItem('veda_user');
+    return null;
+  }
+  return savedUser || null;
+};
+
 export default function App() {
   const [shareToken, setShareToken] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('share') || null;
   });
 
-  const initialUser = localStorage.getItem('veda_user') || null;
-  const [userEmail, setUserEmail] = useState(initialUser); 
+  const initialUser = getValidInitialUser();
+  const [userEmail, setUserEmail] = useState(initialUser);
   const [inventory, setInventory] = useState({});
   const [activeSubject, setActiveSubject] = useState(null);
+  const [isWakingBackend, setIsWakingBackend] = useState(false);
 
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -48,6 +66,28 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  const handleLogout = useCallback(() => {
+    clearAuthToken();
+    setUserEmail(null);
+    setActiveSubject(null);
+    setInventory({});
+    setIsWakingBackend(false);
+    setCurrentView('chat');
+    setTheme(DEFAULT_PREFS.theme);
+    setChatColor(DEFAULT_PREFS.chatColor);
+    setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
+    setLanguage(DEFAULT_PREFS.language);
+    setDisplayName(DEFAULT_PREFS.displayName);
+    localStorage.removeItem('veda_user');
+    localStorage.removeItem('veda_theme');
+  }, []);
+
+  useEffect(() => {
+    const onAuthExpired = () => handleLogout();
+    window.addEventListener('veda-auth-expired', onAuthExpired);
+    return () => window.removeEventListener('veda-auth-expired', onAuthExpired);
+  }, [handleLogout]);
+
   const clearShareUrlParam = () => {
     const url = new URL(window.location.href);
     url.searchParams.delete('share');
@@ -58,7 +98,7 @@ export default function App() {
   const refreshInventoryForUser = async (targetEmail = userEmail) => {
     if (!targetEmail) return;
     try {
-      const data = await getInventory(targetEmail);
+      const data = await getInventory(targetEmail, setIsWakingBackend);
       setInventory(data);
     } catch (err) {
       console.error("Failed to load inventory", err);
@@ -85,20 +125,6 @@ export default function App() {
       setDisplayName(DEFAULT_PREFS.displayName);
     }
   }, [userEmail]);
-  
-  const handleLogout = () => {
-    setUserEmail(null);
-    setActiveSubject(null);
-    setInventory({});
-    setCurrentView('chat');
-    setTheme(DEFAULT_PREFS.theme);
-    setChatColor(DEFAULT_PREFS.chatColor);
-    setWorkspaceColor(DEFAULT_PREFS.workspaceColor);
-    setLanguage(DEFAULT_PREFS.language);
-    setDisplayName(DEFAULT_PREFS.displayName);
-    localStorage.removeItem('veda_user');
-    localStorage.removeItem('veda_theme');
-  };
 
   const handleForceLogout = () => {
     handleLogout();
@@ -239,7 +265,7 @@ export default function App() {
       </div>
     );
   }
-  
+
   if (!userEmail) {
     return (
       <div className={theme === 'light' ? 'light-mode' : ''} style={{ backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)', minHeight: '100vh' }}>
@@ -250,11 +276,11 @@ export default function App() {
 
   return (
     <div className={theme === 'light' ? 'light-mode' : ''} style={{ display: 'flex', height: '100dvh', width: '100vw', overflow: 'hidden', position: 'fixed', top: 0, left: 0, backgroundColor: 'var(--bg-dark)', color: 'var(--text-main)' }}>
-      
+
       {userEmail && <SessionGuardian onForceLogout={handleForceLogout} />}
 
       {isMobile && sidebarOpen && (
-        <div 
+        <div
           onClick={() => setSidebarOpen(false)}
           style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.6)', zIndex: 10, backdropFilter: 'blur(2px)' }}
         />
@@ -267,28 +293,29 @@ export default function App() {
         zIndex: 20,
         height: '100%'
       }}>
-        <Sidebar 
+        <Sidebar
           userEmail={userEmail}
           displayName={displayName}
           inventory={inventory}
           activeSubject={activeSubject}
-          setActiveSubject={(sub) => { 
-            setActiveSubject(sub); 
-            setCurrentView('chat'); 
-            if(isMobile) setSidebarOpen(false); 
+          setActiveSubject={(sub) => {
+            setActiveSubject(sub);
+            setCurrentView('chat');
+            if (isMobile) setSidebarOpen(false);
           }}
           refreshInventory={() => refreshInventoryForUser(userEmail)}
           onLogout={handleLogout}
           isMobile={isMobile}
           onClose={() => setSidebarOpen(false)}
-          onOpenSettings={() => { setCurrentView('settings'); if(isMobile) setSidebarOpen(false); }}
+          onOpenSettings={() => { setCurrentView('settings'); if (isMobile) setSidebarOpen(false); }}
           workspaceColor={workspaceColor}
+          isWakingBackend={isWakingBackend}
         />
       </div>
 
       <div style={{ flex: 1, height: '100%', minHeight: 0, width: isMobile ? '100%' : 'calc(100% - 280px)', display: 'flex', flexDirection: 'column' }}>
         {currentView === 'settings' ? (
-          <Settings 
+          <Settings
             userEmail={userEmail}
             displayName={displayName}
             onDisplayNameChange={handleDisplayNameChange}
@@ -300,7 +327,7 @@ export default function App() {
             isMobile={isMobile}
           />
         ) : (
-          <ChatInterface 
+          <ChatInterface
             userEmail={userEmail}
             activeSubject={activeSubject}
             isMobile={isMobile}

@@ -127,3 +127,33 @@ CREATE TABLE IF NOT EXISTS document_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_document_jobs_user_workspace
     ON document_jobs (user_email, workspace_id);
+
+-- 10. Phase 3: Study Goals & Exam Countdowns
+CREATE TABLE IF NOT EXISTS study_goals (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_email TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    exam_date DATE NOT NULL,
+    daily_target_cards INTEGER NOT NULL DEFAULT 15,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'archived')),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_study_goals_user_workspace
+    ON study_goals (user_email, workspace_id);
+
+-- 11. Phase 3: Daily Review Streak & Session History
+CREATE TABLE IF NOT EXISTS review_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_email TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    cards_reviewed INTEGER NOT NULL DEFAULT 0,
+    correct_count INTEGER NOT NULL DEFAULT 0,
+    session_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_sessions_user_date
+    ON review_sessions (user_email, session_date DESC);

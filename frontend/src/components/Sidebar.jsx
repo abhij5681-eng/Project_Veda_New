@@ -29,7 +29,8 @@ export default function Sidebar({
   isMobile,
   onClose,
   onOpenSettings,
-  workspaceColor
+  workspaceColor,
+  isWakingBackend = false
 }) {
   const [newSubject, setNewSubject] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -362,7 +363,25 @@ export default function Sidebar({
           <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{subjects.length}</span>
         </div>
 
-        {subjects.length === 0 ? (
+        {isWakingBackend && (
+          <div style={{
+            padding: '0.65rem 0.75rem',
+            marginBottom: '0.6rem',
+            borderRadius: '8px',
+            border: '1px solid rgba(99, 102, 241, 0.35)',
+            background: 'rgba(99, 102, 241, 0.1)',
+            color: 'var(--text-main)',
+            fontSize: '0.76rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem'
+          }}>
+            <Loader2 size={14} style={{ flexShrink: 0, animation: 'spin 1s linear infinite' }} />
+            <span>Waking up Veda server, loading workspaces...</span>
+          </div>
+        )}
+
+        {subjects.length === 0 && !isWakingBackend ? (
           <div style={{
             padding: '1rem 0.75rem',
             borderRadius: '8px',
@@ -373,7 +392,7 @@ export default function Sidebar({
           }}>
             Create a subject above to start uploading notes.
           </div>
-        ) : (
+        ) : subjects.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
             {subjects.map((sub) => {
               const isActive = activeSubject === sub;
@@ -437,7 +456,7 @@ export default function Sidebar({
               );
             })}
           </div>
-        )}
+        ) : null}
       </div>
 
       {activeSubject && (
