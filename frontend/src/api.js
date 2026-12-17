@@ -534,3 +534,46 @@ export async function logReviewSession(userEmail, workspaceId, cardsReviewed = 1
   if (!res.ok) throw new Error("Failed to log review session");
   return res.json();
 }
+
+// --- PHASE 3, STEP 2: STUDY GOALS & EXAM COUNTDOWN ---
+export async function getStudyGoals(userEmail) {
+  if (!userEmail) return { goals: [] };
+  const params = new URLSearchParams({ user_email: userEmail });
+  const res = await fetch(`${API_BASE}/proactive/goals?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) return { goals: [] };
+  return res.json();
+}
+
+export async function createStudyGoal(userEmail, workspaceId, title, examDate, dailyTargetCards = 15) {
+  const res = await fetch(`${API_BASE}/proactive/goals`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      user_email: userEmail,
+      workspace_id: workspaceId,
+      title,
+      exam_date: examDate,
+      daily_target_cards: dailyTargetCards,
+    }),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to create study goal");
+  }
+  return res.json();
+}
+
+export async function deleteStudyGoal(goalId, userEmail) {
+  const params = new URLSearchParams({ user_email: userEmail });
+  const res = await fetch(`${API_BASE}/proactive/goals/${encodeURIComponent(goalId)}?${params.toString()}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) throw new Error("Failed to delete study goal");
+  return res.json();
+}

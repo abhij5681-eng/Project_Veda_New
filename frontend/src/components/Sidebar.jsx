@@ -1,5 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { uploadFile, deleteFile, deleteWorkspace, fetchUploadStatus, getDueSummary } from '../api';
+import {
+  uploadFile,
+  deleteFile,
+  deleteWorkspace,
+  fetchUploadStatus,
+  getDueSummary,
+  getStudyGoals,
+  createStudyGoal,
+  deleteStudyGoal
+} from '../api';
 import {
   BookOpen,
   Plus,
@@ -17,7 +26,9 @@ import {
   Flame,
   Clock,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Target,
+  Calendar
 } from 'lucide-react';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
@@ -45,6 +56,16 @@ export default function Sidebar({
   const [ingestionJobs, setIngestionJobs] = useState([]);
   const [dueSummary, setDueSummary] = useState({ total_due: 0, due_workspaces: [], streak_days: 0, reviewed_today: 0 });
   const [showDueList, setShowDueList] = useState(false);
+
+  // Study Goals state
+  const [studyGoals, setStudyGoals] = useState([]);
+  const [showGoals, setShowGoals] = useState(false);
+  const [showGoalForm, setShowGoalForm] = useState(false);
+  const [goalTitle, setGoalTitle] = useState('');
+  const [goalDate, setGoalDate] = useState('');
+  const [goalWorkspace, setGoalWorkspace] = useState('');
+  const [savingGoal, setSavingGoal] = useState(false);
+
   const fileInputRef = useRef(null);
   const hadActiveJobsRef = useRef(false);
 
@@ -84,13 +105,30 @@ export default function Sidebar({
       const data = await getDueSummary(userEmail);
       setDueSummary(data);
     } catch {
-      // Non-blocking: sidebar continues working even if due-summary fails
+      // Non-blocking
+    }
+  }, [userEmail]);
+
+  const refreshGoals = useCallback(async () => {
+    if (!userEmail) return;
+    try {
+      const data = await getStudyGoals(userEmail);
+      setStudyGoals(data.goals || []);
+    } catch {
+      // Non-blocking
     }
   }, [userEmail]);
 
   useEffect(() => {
     refreshDueSummary();
-  }, [refreshDueSummary, inventory]);
+    refreshGoals();
+  }, [refreshDueSummary, refreshGoals, inventory]);
+
+  useEffect(() => {
+    if (!goalWorkspace && activeSubject) {
+      setGoalWorkspace(activeSubject);
+    }
+  }, [activeSubject, goalWorkspace]);
 
   const fetchJobStatuses = useCallback(async () => {
     if (!userEmail || !activeSubject) {
@@ -106,6 +144,7 @@ export default function Sidebar({
       if (hadActiveJobsRef.current && !stillActive) {
         await refreshInventory();
         await refreshDueSummary();
+        await refreshGoals();
         setUploadStatus('✨ Study materials indexed & ready!');
         setTimeout(() => setUploadStatus(''), 3500);
       }
@@ -113,7 +152,7 @@ export default function Sidebar({
     } catch (err) {
       console.error('Upload status poll error:', err);
     }
-  }, [userEmail, activeSubject, refreshInventory, refreshDueSummary]);
+  }, [userEmail, activeSubject, refreshInventory, refreshDueSummary, refreshGoals]);
 
   useEffect(() => {
     hadActiveJobsRef.current = false;
@@ -125,6 +164,35 @@ export default function Sidebar({
     const interval = setInterval(fetchJobStatuses, 2500);
     return () => clearInterval(interval);
   }, [hasActiveJobs, fetchJobStatuses]);
+
+  const handleCreateGoal = async (e) => {
+    e.preventDefault();
+    const targetWs = goalWorkspace || activeSubject || subjects[0] || '';
+    if (!goalTitle.trim() || !goalDate || !targetWs) return;
+    setSavingGoal(true);
+    try {
+      const data = await createStudyGoal(userEmail, targetWs, goalTitle.trim(), goalDate, 15);
+      setStudyGoals(data.goals || []);
+      setGoalTitle('');
+      setGoalDate('');
+      setShowGoalForm(false);
+      setShowGoals(true);
+    } catch (err) {
+      alert(err.message || 'Failed to add study goal.');
+    } finally {
+      setSavingGoal(false);
+    }
+  };
+
+  const handleDeleteGoal = async (goalId, e) => {
+    e.stopPropagation();
+    try {
+      const data = await deleteStudyGoal(goalId, userEmail);
+      setStudyGoals(data.goals || []);
+    } catch {
+      alert('Failed to remove study goal.');
+    }
+  };
 
   const handleCreateWorkspace = () => {
     if (newSubject.trim()) {
@@ -226,6 +294,7 @@ export default function Sidebar({
         await new Promise((resolve) => setTimeout(resolve, 300));
         await refreshInventory();
         await refreshDueSummary();
+        await refreshGoals();
       } catch {
         alert('Failed to delete the workspace.');
       }
@@ -343,10 +412,10 @@ export default function Sidebar({
       </div>
 
       <div style={{ padding: '1.15rem 1rem', flex: 1, overflowY: 'auto' }}>
-        {/* PHASE 3: DAILY REVIEW & STREAK CARD */}
+        {/* PHASE 3 STEP 1: DAILY REVIEW & STREAK CARD */}
         {(dueSummary.total_due > 0 || dueSummary.streak_days > 0 || dueSummary.reviewed_today > 0) && (
           <div style={{
-            marginBottom: '1rem',
+            marginBottom: '0.75rem',
             borderRadius: '9px',
             background: 'var(--bg-dark)',
             border: `1px solid ${dueSummary.total_due > 0 ? 'rgba(168, 85, 247, 0.45)' : 'var(--border)'}`,
@@ -359,7 +428,7 @@ export default function Sidebar({
                 width: '100%',
                 background: 'transparent',
                 border: 'none',
-                padding: '0.65rem 0.75rem',
+                padding: '0.6rem 0.75rem',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -426,6 +495,219 @@ export default function Sidebar({
             )}
           </div>
         )}
+
+        {/* PHASE 3 STEP 2: STUDY GOALS & EXAM COUNTDOWN */}
+        <div style={{
+          marginBottom: '1rem',
+          borderRadius: '9px',
+          background: 'var(--bg-dark)',
+          border: '1px solid var(--border)',
+          overflow: 'hidden'
+        }}>
+          <div style={{
+            padding: '0.55rem 0.75rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between'
+          }}>
+            <button
+              type="button"
+              onClick={() => setShowGoals((prev) => !prev)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                fontSize: '0.78rem',
+                fontWeight: '600',
+                color: 'var(--text-main)',
+                cursor: 'pointer'
+              }}
+            >
+              <Target size={14} color={workspaceColor} />
+              <span>Exam Goals ({studyGoals.length})</span>
+            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowGoals(true);
+                  setShowGoalForm((prev) => !prev);
+                }}
+                title="Add exam goal"
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: workspaceColor,
+                  cursor: 'pointer',
+                  padding: '0.15rem',
+                  display: 'flex'
+                }}
+              >
+                <Plus size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGoals((prev) => !prev)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  padding: '0.15rem',
+                  display: 'flex'
+                }}
+              >
+                {showGoals ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+            </div>
+          </div>
+
+          {showGoals && (
+            <div style={{ borderTop: '1px solid var(--border)', padding: '0.55rem 0.65rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              {showGoalForm && (
+                <form onSubmit={handleCreateGoal} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', paddingBottom: '0.45rem', borderBottom: '1px solid var(--border)' }}>
+                  <input
+                    type="text"
+                    placeholder="e.g. DBMS Midterm"
+                    value={goalTitle}
+                    onChange={(e) => setGoalTitle(e.target.value)}
+                    required
+                    style={{
+                      padding: '0.4rem 0.55rem',
+                      fontSize: '0.76rem',
+                      background: 'var(--bg-panel)',
+                      color: 'var(--text-main)',
+                      border: '1px solid var(--border)',
+                      borderRadius: '6px',
+                      outline: 'none'
+                    }}
+                  />
+                  {subjects.length > 0 && (
+                    <select
+                      value={goalWorkspace || activeSubject || subjects[0]}
+                      onChange={(e) => setGoalWorkspace(e.target.value)}
+                      style={{
+                        padding: '0.38rem 0.5rem',
+                        fontSize: '0.74rem',
+                        background: 'var(--bg-panel)',
+                        color: 'var(--text-main)',
+                        border: '1px solid var(--border)',
+                        borderRadius: '6px'
+                      }}
+                    >
+                      {subjects.map((sub) => (
+                        <option key={sub} value={sub}>{sub}</option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    type="date"
+                    value={goalDate}
+                    onChange={(e) => setGoalDate(e.target.value)}
+                    required
+                    style={{
+                      padding: '0.38rem 0.55rem',
+                      fontSize: '0.74rem',
+                      background: 'var(--bg-panel)',
+                      color: 'var(--text-main)',
+                      border: '1px solid var(--border)',
+                      borderRadius: '6px'
+                    }}
+                  />
+                  <div style={{ display: 'flex', gap: '0.35rem' }}>
+                    <button
+                      type="submit"
+                      disabled={savingGoal || subjects.length === 0}
+                      style={{
+                        flex: 1,
+                        padding: '0.36rem',
+                        fontSize: '0.74rem',
+                        fontWeight: '600',
+                        borderRadius: '6px',
+                        border: 'none',
+                        background: workspaceColor,
+                        color: '#fff',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {savingGoal ? 'Saving...' : 'Save Goal'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowGoalForm(false)}
+                      style={{
+                        padding: '0.36rem 0.6rem',
+                        fontSize: '0.74rem',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border)',
+                        background: 'transparent',
+                        color: 'var(--text-muted)',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {studyGoals.length === 0 && !showGoalForm ? (
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textAlign: 'center', padding: '0.25rem 0' }}>
+                  No exam goals yet. Click + to add one.
+                </div>
+              ) : (
+                studyGoals.map((g) => {
+                  const isUrgent = g.days_left <= 3;
+                  const daysLabel =
+                    g.days_left < 0
+                      ? 'Past due'
+                      : g.days_left === 0
+                      ? 'Today'
+                      : `${g.days_left}d left`;
+                  return (
+                    <div
+                      key={g.id}
+                      onClick={() => g.workspace_id && setActiveSubject(g.workspace_id)}
+                      style={{
+                        padding: '0.45rem 0.55rem',
+                        borderRadius: '7px',
+                        background: 'var(--bg-panel)',
+                        border: `1px solid ${isUrgent ? 'rgba(239, 68, 68, 0.4)' : 'var(--border)'}`,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.2rem'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                        <span style={{ fontSize: '0.77rem', fontWeight: '600', color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {g.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteGoal(g.id, e)}
+                          title="Delete goal"
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.1rem' }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', color: isUrgent ? 'var(--danger)' : workspaceColor, fontWeight: '600' }}>
+                          <Calendar size={10} /> {daysLabel}
+                        </span>
+                        <span>~{g.recommended_today}/day</span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
 
         <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1.25rem' }}>
           <input
