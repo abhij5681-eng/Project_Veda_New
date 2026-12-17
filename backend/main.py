@@ -39,6 +39,9 @@ from quiz_services import router as quiz_router
 from document_parser import SUPPORTED_EXTENSIONS
 from screenshot_kb import router as screenshot_kb_router
 
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_OTP_ATTEMPTS = 5
+
 app = FastAPI(title="Project Veda API")
 
 origins = [
@@ -142,9 +145,11 @@ class UpdateHistoryReq(BaseModel):
 
 class PreferencesReq(BaseModel):
     email: str
-    chat_color: str
-    language: str
+    chat_color: str = "#6366f1"
+    language: str = "English"
     display_name: Optional[str] = ""
+    theme: Optional[str] = "dark"
+    workspace_color: Optional[str] = "#10b981"
 
 
 class TtsReq(BaseModel):
@@ -201,6 +206,50 @@ def _is_otp_expired(expires_at_str: Optional[str]) -> bool:
         return datetime.now(timezone.utc) > dt
     except Exception:
         return False
+
+
+def _verify_otp_record(supabase, email: str, submitted_otp: str) -> None:
+    """Validates OTP with expiration and brute-force attempt limits."""
+    otp_res = (
+        supabase.table("otp_requests")
+        .select("*")
+        .eq("email", email)
+        .execute()
+    )
+    if not otp_res.data:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP code.")
+
+    record = otp_res.data[0]
+    attempts = int(record.get("attempts") or 0)
+
+    if attempts >= MAX_OTP_ATTEMPTS:
+        supabase.table("otp_requests").delete().eq("email", email).execute()
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed attempts. Please request a new OTP code.",
+        )
+
+    if _is_otp_expired(record.get("expires_at")):
+        supabase.table("otp_requests").delete().eq("email", email).execute()
+        raise HTTPException(
+            status_code=400,
+            detail="OTP code has expired. Please request a new one.",
+        )
+
+    if str(record.get("otp_code", "")).strip() != submitted_otp.strip():
+        new_attempts = attempts + 1
+        if new_attempts >= MAX_OTP_ATTEMPTS:
+            supabase.table("otp_requests").delete().eq("email", email).execute()
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed attempts. Please request a new OTP code.",
+            )
+        supabase.table("otp_requests").update({"attempts": new_attempts}).eq("email", email).execute()
+        remaining = MAX_OTP_ATTEMPTS - new_attempts
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid OTP code. {remaining} attempt(s) remaining.",
+        )
 
 
 def _check_otp_cooldown(supabase, email: str, cooldown_sec: int = 60) -> None:
@@ -314,6 +363,7 @@ def request_otp(req: SignupReq):
             "email": email,
             "otp_code": otp,
             "expires_at": expires,
+            "attempts": 0,
         }
     ).execute()
 
@@ -328,19 +378,7 @@ def verify_otp(req: VerifyOtpReq):
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
     supabase = get_supabase()
-    otp_res = (
-        supabase.table("otp_requests")
-        .select("*")
-        .eq("email", email)
-        .eq("otp_code", req.otp.strip())
-        .execute()
-    )
-    if not otp_res.data:
-        raise HTTPException(status_code=400, detail="Invalid OTP code")
-
-    if _is_otp_expired(otp_res.data[0].get("expires_at")):
-        supabase.table("otp_requests").delete().eq("email", email).execute()
-        raise HTTPException(status_code=400, detail="OTP code has expired. Please request a new one.")
+    _verify_otp_record(supabase, email, req.otp)
 
     existing = supabase.table("custom_users").select("email").eq("email", email).execute()
     if existing.data:
@@ -371,6 +409,7 @@ def forgot_password(req: ForgotPasswordReq):
             "email": email,
             "otp_code": otp,
             "expires_at": expires,
+            "attempts": 0,
         }
     ).execute()
 
@@ -390,19 +429,7 @@ def reset_password(req: ResetPasswordReq):
         raise HTTPException(status_code=400, detail="New password must be at least 6 characters.")
 
     supabase = get_supabase()
-    otp_res = (
-        supabase.table("otp_requests")
-        .select("*")
-        .eq("email", email)
-        .eq("otp_code", req.otp.strip())
-        .execute()
-    )
-    if not otp_res.data:
-        raise HTTPException(status_code=400, detail="Invalid OTP code.")
-
-    if _is_otp_expired(otp_res.data[0].get("expires_at")):
-        supabase.table("otp_requests").delete().eq("email", email).execute()
-        raise HTTPException(status_code=400, detail="OTP code has expired. Please request a new one.")
+    _verify_otp_record(supabase, email, req.otp)
 
     hashed_pw = hash_password(req.new_password)
     supabase.table("custom_users").update({"password_hash": hashed_pw}).eq("email", email).execute()
@@ -422,6 +449,9 @@ def update_preferences(req: PreferencesReq, request: Request):
             "chat_color": req.chat_color,
             "language": req.language,
             "display_name": clean_name,
+            "theme": req.theme or "dark",
+            "workspace_color": req.workspace_color or "#10b981",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
     ).execute()
     return {"status": "success", "display_name": clean_name}
@@ -434,7 +464,13 @@ def get_preferences(email: str, request: Request):
     res = supabase.table("user_preferences").select("*").eq("email", authed_email).execute()
     if res.data:
         return res.data[0]
-    return {"chat_color": "#6366f1", "language": "English", "display_name": ""}
+    return {
+        "chat_color": "#6366f1",
+        "language": "English",
+        "display_name": "",
+        "theme": "dark",
+        "workspace_color": "#10b981",
+    }
 
 
 # --- WORKSPACE & ASYNC INGESTION ENDPOINTS ---
@@ -696,6 +732,8 @@ async def upload_file(
         contents = await file.read()
         if not contents:
             raise HTTPException(status_code=400, detail=f"Uploaded file '{file.filename}' is empty.")
+        if len(contents) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds the 15 MB upload limit.")
 
         supabase = get_supabase()
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -923,9 +961,10 @@ Uploaded Notes ({req.subject}):
     return StreamingResponse(event_generator(), media_type="text/plain")
 
 
-# --- OPERATIONAL TELEMETRY ENDPOINT ---
+# --- OPERATIONAL TELEMETRY ENDPOINT (PROTECTED) ---
 @app.get("/api/admin/telemetry")
-def get_router_telemetry(hours: int = 24):
+def get_router_telemetry(request: Request, hours: int = 24):
+    require_auth_user(request)
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     supabase = get_supabase()
     res = (

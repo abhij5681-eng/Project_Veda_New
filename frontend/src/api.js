@@ -1,9 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
-
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
-export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
-
 const API_BASE = "https://project-veda-new.onrender.com/api";
 const ROOT_BASE = API_BASE.replace(/\/api$/, "");
 const ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
@@ -348,12 +342,12 @@ export async function replaceChatHistory(userEmail, subject, messages) {
 export async function getUserPreferences(email) {
   if (!email) return null;
   try {
-    const { data, error } = await supabase
-      .from('user_preferences')
-      .select('*')
-      .eq('email', email);
-    if (error) return null;
-    return data && data.length > 0 ? data[0] : null;
+    const res = await fetch(`${API_BASE}/user/preferences/${encodeURIComponent(email)}`, {
+      headers: authHeaders(),
+    });
+    checkAuthStatus(res);
+    if (!res.ok) return null;
+    return res.json();
   } catch {
     return null;
   }
@@ -361,10 +355,14 @@ export async function getUserPreferences(email) {
 
 export async function updateUserPreferences(email, preferences) {
   if (!email) return;
-  const { error } = await supabase
-    .from('user_preferences')
-    .upsert({ email, ...preferences, updated_at: new Date() });
-  if (error) throw error;
+  const res = await fetch(`${API_BASE}/user/preferences`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ email, ...preferences }),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) throw new Error("Failed to save preferences");
+  return res.json();
 }
 
 export const generateQuizQuestion = async (userEmail, activeSubject, language = "English") => {

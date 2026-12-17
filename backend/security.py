@@ -9,12 +9,9 @@ from fastapi import HTTPException, Request
 
 
 def _get_jwt_secret() -> bytes:
-    secret = (
-        os.getenv("JWT_SECRET")
-        or os.getenv("SUPABASE_KEY")
-        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
-        or "veda-local-fallback-secret-change-me"
-    )
+    secret = os.getenv("JWT_SECRET", "").strip()
+    if not secret:
+        raise RuntimeError("FATAL: JWT_SECRET environment variable is required and not set.")
     return hashlib.sha256(secret.encode("utf-8")).digest()
 
 
