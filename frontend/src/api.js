@@ -506,3 +506,31 @@ export async function cloneSharedWorkspace(shareToken, targetEmail) {
   }
   return res.json();
 }
+
+// --- PHASE 3: PROACTIVE DAILY REVIEW & STREAK ---
+export async function getDueSummary(userEmail) {
+  if (!userEmail) return { total_due: 0, due_workspaces: [], streak_days: 0, reviewed_today: 0 };
+  const params = new URLSearchParams({ user_email: userEmail });
+  const res = await fetch(`${API_BASE}/proactive/due-summary?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) return { total_due: 0, due_workspaces: [], streak_days: 0, reviewed_today: 0 };
+  return res.json();
+}
+
+export async function logReviewSession(userEmail, workspaceId, cardsReviewed = 1, correctCount = 0) {
+  const res = await fetch(`${API_BASE}/proactive/log-session`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      user_email: userEmail,
+      workspace_id: workspaceId,
+      cards_reviewed: cardsReviewed,
+      correct_count: correctCount,
+    }),
+  });
+  checkAuthStatus(res);
+  if (!res.ok) throw new Error("Failed to log review session");
+  return res.json();
+}

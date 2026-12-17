@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { uploadFile, deleteFile, deleteWorkspace, fetchUploadStatus } from '../api';
+import { uploadFile, deleteFile, deleteWorkspace, fetchUploadStatus, getDueSummary } from '../api';
 import {
   BookOpen,
   Plus,
@@ -13,7 +13,11 @@ import {
   Settings,
   FolderOpen,
   Loader2,
-  AlertCircle
+  AlertCircle,
+  Flame,
+  Clock,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
@@ -39,6 +43,8 @@ export default function Sidebar({
   const [isDragging, setIsDragging] = useState(false);
   const [hoveredSubject, setHoveredSubject] = useState(null);
   const [ingestionJobs, setIngestionJobs] = useState([]);
+  const [dueSummary, setDueSummary] = useState({ total_due: 0, due_workspaces: [], streak_days: 0, reviewed_today: 0 });
+  const [showDueList, setShowDueList] = useState(false);
   const fileInputRef = useRef(null);
   const hadActiveJobsRef = useRef(false);
 
@@ -72,6 +78,20 @@ export default function Sidebar({
     (j) => j.status === 'queued' || j.status === 'processing'
   );
 
+  const refreshDueSummary = useCallback(async () => {
+    if (!userEmail) return;
+    try {
+      const data = await getDueSummary(userEmail);
+      setDueSummary(data);
+    } catch {
+      // Non-blocking: sidebar continues working even if due-summary fails
+    }
+  }, [userEmail]);
+
+  useEffect(() => {
+    refreshDueSummary();
+  }, [refreshDueSummary, inventory]);
+
   const fetchJobStatuses = useCallback(async () => {
     if (!userEmail || !activeSubject) {
       setIngestionJobs([]);
@@ -85,6 +105,7 @@ export default function Sidebar({
       const stillActive = jobs.some((j) => j.status === 'queued' || j.status === 'processing');
       if (hadActiveJobsRef.current && !stillActive) {
         await refreshInventory();
+        await refreshDueSummary();
         setUploadStatus('✨ Study materials indexed & ready!');
         setTimeout(() => setUploadStatus(''), 3500);
       }
@@ -92,7 +113,7 @@ export default function Sidebar({
     } catch (err) {
       console.error('Upload status poll error:', err);
     }
-  }, [userEmail, activeSubject, refreshInventory]);
+  }, [userEmail, activeSubject, refreshInventory, refreshDueSummary]);
 
   useEffect(() => {
     hadActiveJobsRef.current = false;
@@ -204,6 +225,7 @@ export default function Sidebar({
         }
         await new Promise((resolve) => setTimeout(resolve, 300));
         await refreshInventory();
+        await refreshDueSummary();
       } catch {
         alert('Failed to delete the workspace.');
       }
@@ -321,6 +343,90 @@ export default function Sidebar({
       </div>
 
       <div style={{ padding: '1.15rem 1rem', flex: 1, overflowY: 'auto' }}>
+        {/* PHASE 3: DAILY REVIEW & STREAK CARD */}
+        {(dueSummary.total_due > 0 || dueSummary.streak_days > 0 || dueSummary.reviewed_today > 0) && (
+          <div style={{
+            marginBottom: '1rem',
+            borderRadius: '9px',
+            background: 'var(--bg-dark)',
+            border: `1px solid ${dueSummary.total_due > 0 ? 'rgba(168, 85, 247, 0.45)' : 'var(--border)'}`,
+            overflow: 'hidden'
+          }}>
+            <button
+              type="button"
+              onClick={() => dueSummary.due_workspaces.length > 0 && setShowDueList((prev) => !prev)}
+              style={{
+                width: '100%',
+                background: 'transparent',
+                border: 'none',
+                padding: '0.65rem 0.75rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.5rem',
+                cursor: dueSummary.due_workspaces.length > 0 ? 'pointer' : 'default',
+                color: 'var(--text-main)'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.78rem', fontWeight: '600' }}>
+                <Clock size={14} color={dueSummary.total_due > 0 ? '#a855f7' : 'var(--text-muted)'} />
+                <span>{dueSummary.total_due > 0 ? `${dueSummary.total_due} Due Today` : 'All caught up'}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.2rem',
+                  fontSize: '0.7rem',
+                  fontWeight: '700',
+                  color: '#f59e0b',
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  padding: '0.12rem 0.45rem',
+                  borderRadius: '999px'
+                }}>
+                  <Flame size={11} /> {dueSummary.streak_days}d
+                </span>
+                {dueSummary.due_workspaces.length > 0 && (
+                  showDueList ? <ChevronUp size={14} color="var(--text-muted)" /> : <ChevronDown size={14} color="var(--text-muted)" />
+                )}
+              </div>
+            </button>
+
+            {showDueList && dueSummary.due_workspaces.length > 0 && (
+              <div style={{ borderTop: '1px solid var(--border)', padding: '0.4rem 0.5rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                {dueSummary.due_workspaces.map((ws) => (
+                  <button
+                    key={ws.workspace_id}
+                    type="button"
+                    onClick={() => setActiveSubject(ws.workspace_id)}
+                    style={{
+                      width: '100%',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: '0.35rem 0.45rem',
+                      borderRadius: '6px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: '0.76rem',
+                      color: 'var(--text-main)',
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '165px' }}>
+                      {ws.workspace_id}
+                    </span>
+                    <span style={{ fontSize: '0.68rem', fontWeight: '700', color: '#c084fc' }}>
+                      {ws.due_count} due
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '1.25rem' }}>
           <input
             type="text"
