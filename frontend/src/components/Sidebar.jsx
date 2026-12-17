@@ -617,6 +617,7 @@ export default function Sidebar({
                     type="date"
                     value={goalDate}
                     onChange={(e) => setGoalDate(e.target.value)}
+                    onClick={(e) => e.currentTarget.showPicker?.()}
                     required
                     style={{
                       padding: '0.38rem 0.55rem',
@@ -624,7 +625,9 @@ export default function Sidebar({
                       background: 'var(--bg-panel)',
                       color: 'var(--text-main)',
                       border: '1px solid var(--border)',
-                      borderRadius: '6px'
+                      borderRadius: '6px',
+                      colorScheme: 'dark',
+                      cursor: 'pointer'
                     }}
                   />
                   <div style={{ display: 'flex', gap: '0.35rem' }}>
