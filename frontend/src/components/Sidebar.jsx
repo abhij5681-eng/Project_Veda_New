@@ -124,6 +124,16 @@ export default function Sidebar({
     refreshGoals();
   }, [refreshDueSummary, refreshGoals, inventory]);
 
+  // Auto-refresh Due Today, Streak & Exam Goal pacing after any quiz answer
+  useEffect(() => {
+    const onReviewLogged = () => {
+      refreshDueSummary();
+      refreshGoals();
+    };
+    window.addEventListener('veda-review-logged', onReviewLogged);
+    return () => window.removeEventListener('veda-review-logged', onReviewLogged);
+  }, [refreshDueSummary, refreshGoals]);
+
   useEffect(() => {
     if (!goalWorkspace && activeSubject) {
       setGoalWorkspace(activeSubject);

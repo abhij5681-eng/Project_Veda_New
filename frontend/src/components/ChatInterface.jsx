@@ -12,7 +12,8 @@ import {
   fetchTtsAudio,
   getShareStatus,
   createShareLink,
-  revokeShareLink
+  revokeShareLink,
+  logReviewSession
 } from '../api';
 import SaveScreenshotToNotesButton from './SaveScreenshotToNotesButton';
 import {
@@ -1476,11 +1477,14 @@ export default function ChatInterface({
                         key={idx}
                         onClick={() => {
                           setSelectedOption(opt);
+                          const isCorrect = (opt === quizData.correct_answer);
                           if (quizData.concept_id) {
-                            const isCorrect = (opt === quizData.correct_answer);
                             updateConceptMastery(quizData.concept_id, isCorrect, userEmail, activeSubject, quizData.question)
                               .then(() => refreshNudge(activeSubject));
                           }
+                          logReviewSession(userEmail, activeSubject, 1, isCorrect ? 1 : 0)
+                            .then(() => window.dispatchEvent(new Event('veda-review-logged')))
+                            .catch(() => {});
                         }}
                         disabled={!!selectedOption}
                         style={{
@@ -1504,7 +1508,7 @@ export default function ChatInterface({
                 {selectedOption && (
                   <div style={{ marginTop: '1rem', padding: '1rem', borderRadius: '8px', background: selectedOption === quizData.correct_answer ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444'}` }}>
                     <p style={{ color: selectedOption === quizData.correct_answer ? '#10b981' : '#ef4444', fontWeight: '600' }}>
-                      {selectedOption === quizData.correct_answer ? '✨ Correct! Mastery score & next review interval updated.' : `❌ Incorrect. The correct answer is: ${sanitizeMathSymbols(quizData.correct_answer)}`}
+                      {selectedOption === quizData.correct_answer ? '✨ Correct! Mastery score, streak & next review interval updated.' : `❌ Incorrect. The correct answer is: ${sanitizeMathSymbols(quizData.correct_answer)}`}
                     </p>
                   </div>
                 )}
