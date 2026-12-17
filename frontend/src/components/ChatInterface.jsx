@@ -298,9 +298,13 @@ export default function ChatInterface({
   onKnowledgeUpdated
 }) {
   const [messages, setMessages] = useState([]);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
+
+  // Instant in-memory cache per user+workspace
+  const historyCacheRef = useRef({});
 
   // Pasted / Attached Screenshot State
   const [pastedImage, setPastedImage] = useState(null);
@@ -349,6 +353,7 @@ export default function ChatInterface({
   const [lastQuizTime, setLastQuizTime] = useState(Date.now());
 
   const storageKey = userEmail && activeSubject ? `veda_proactive_${userEmail}_${activeSubject}` : null;
+  const cacheKeyFor = (email, subject) => `${email}::${subject}`;
 
   useEffect(() => { activeSubjectRef.current = activeSubject; }, [activeSubject]);
   useEffect(() => { isQuizOpenRef.current = isQuizOpen; }, [isQuizOpen]);
@@ -587,6 +592,7 @@ export default function ChatInterface({
     setClearingChat(true);
     try {
       await replaceChatHistory(userEmail, activeSubject, []);
+      historyCacheRef.current[cacheKeyFor(userEmail, activeSubject)] = [];
       setMessages([]);
       setPendingCheckInCard(null);
       setPastedImage(null);
@@ -620,11 +626,31 @@ export default function ChatInterface({
 
     if (activeSubject && userEmail) {
       const targetSubject = activeSubject;
-      getChatHistory(userEmail, targetSubject).then((hist) => {
-        if (activeSubjectRef.current === targetSubject) {
-          setMessages(hist);
-        }
-      });
+      const key = cacheKeyFor(userEmail, targetSubject);
+      const cached = historyCacheRef.current[key];
+
+      if (cached) {
+        setMessages(cached);
+        setIsHistoryLoading(false);
+      } else {
+        setMessages([]);
+        setIsHistoryLoading(true);
+      }
+
+      getChatHistory(userEmail, targetSubject)
+        .then((hist) => {
+          const safeHist = Array.isArray(hist) ? hist : [];
+          historyCacheRef.current[key] = safeHist;
+          if (activeSubjectRef.current === targetSubject) {
+            setMessages(safeHist);
+          }
+        })
+        .finally(() => {
+          if (activeSubjectRef.current === targetSubject) {
+            setIsHistoryLoading(false);
+          }
+        });
+
       refreshNudge(targetSubject);
       closeQuiz();
       setIsDashboardOpen(false);
@@ -653,6 +679,13 @@ export default function ChatInterface({
       stopAudio();
     };
   }, [activeSubject, userEmail]);
+
+  // Keep in-memory cache synced with current workspace messages
+  useEffect(() => {
+    if (userEmail && activeSubject && !isHistoryLoading) {
+      historyCacheRef.current[cacheKeyFor(userEmail, activeSubject)] = messages;
+    }
+  }, [messages, userEmail, activeSubject, isHistoryLoading]);
 
   useEffect(() => {
     if (!storageKey) return;
@@ -986,6 +1019,7 @@ export default function ChatInterface({
 
     try {
       await replaceChatHistory(userEmail, activeSubject, retainedHistory);
+      historyCacheRef.current[cacheKeyFor(userEmail, activeSubject)] = retainedHistory;
       setMessages(retainedHistory);
       await handleSend(newText);
     } catch {
@@ -1642,7 +1676,12 @@ export default function ChatInterface({
 
       {/* CHAT STREAM */}
       <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: isMobile ? '1rem' : '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-        {messages.length === 0 && (
+        {isHistoryLoading && messages.length === 0 ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '0.6rem' }}>
+            <Loader2 size={18} color={chatColor} />
+            <span>Loading chat history...</span>
+          </div>
+        ) : messages.length === 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted)', gap: '1.25rem', marginTop: '1vh' }}>
             <div style={{
               width: '100%',

@@ -5,7 +5,8 @@ from supabase import create_client, Client
 from google import genai
 from google.genai import types
 
-# Delete the SentenceTransformer model line entirely!
+_supabase_client: Client | None = None
+
 
 def get_embedding(text: str):
     """Generates 384-d embeddings with automatic Primary -> Backup Gemini key failover."""
@@ -29,10 +30,16 @@ def get_embedding(text: str):
             continue
     raise last_err or RuntimeError("No valid Gemini API key configured for embeddings.")
 
+
 def get_supabase() -> Client:
-    url = os.environ.get("SUPABASE_URL")
-    key = os.environ.get("SUPABASE_KEY")
-    return create_client(url, key)
+    """Reuses a single Supabase client instance across requests."""
+    global _supabase_client
+    if _supabase_client is None:
+        url = os.environ.get("SUPABASE_URL")
+        key = os.environ.get("SUPABASE_KEY")
+        _supabase_client = create_client(url, key)
+    return _supabase_client
+
 
 def process_pdf(file_bytes):
     """Extracts text from PDF bytes and splits it into manageable chunks."""
@@ -42,10 +49,11 @@ def process_pdf(file_bytes):
         page_text = page.extract_text()
         if page_text:
             text += page_text + "\n"
-    
+
     chunk_size = 1000
-    chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
+    chunks = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
     return chunks
+
 
 def process_raw_text(data):
     """Splits either a decoded string or raw UTF-8 bytes into overlapping chunks."""
@@ -66,6 +74,7 @@ def process_raw_text(data):
         start += chunk_size - overlap
     return chunks
 
+
 def upload_to_supabase_storage(user_email, subject_name, filename, file_bytes):
     """Uploads the raw file to Supabase Storage."""
     supabase = get_supabase()
@@ -78,6 +87,7 @@ def upload_to_supabase_storage(user_email, subject_name, filename, file_bytes):
         )
     except Exception as e:
         print(f"Storage upload note (file might already exist): {e}")
+
 
 def delete_workspace(subject_name, user_email):
     """Wipes the workspace completely from Supabase (Vectors, Storage, and History)."""
@@ -102,6 +112,7 @@ def delete_workspace(subject_name, user_email):
         except Exception as e:
             print(f"Error deleting storage files: {e}")
 
+
 def replace_chat_history(user_email, subject, messages):
     """Used for the 'Edit Message' time-machine feature."""
     supabase = get_supabase()
@@ -110,16 +121,13 @@ def replace_chat_history(user_email, subject, messages):
             supabase.table("chat_history").delete().eq("email", user_email).eq("subject", subject).execute()
             if messages:
                 records = [
-                    {"email": user_email, "subject": subject, "role": m["role"], "content": m["content"]} 
+                    {"email": user_email, "subject": subject, "role": m["role"], "content": m["content"]}
                     for m in messages
                 ]
                 supabase.table("chat_history").insert(records).execute()
         except Exception as e:
             print(f"Error replacing chat history: {e}")
 
-# -------------------------------------------------------------------
-# 💥 NEWLY RESTORED FUNCTIONS NEEDED BY MAIN.PY
-# -------------------------------------------------------------------
 
 def get_inventory(user_email: str) -> dict:
     supabase = get_supabase()
@@ -155,12 +163,23 @@ def get_inventory(user_email: str) -> dict:
 
     return inventory
 
-def load_chat_history(user_email: str, subject: str):
-    """Fetches chat history from Supabase."""
+
+def load_chat_history(user_email: str, subject: str, limit: int = 50):
+    """Fetches the most recent chat history from Supabase in chronological order."""
     supabase = get_supabase()
-    # Changed "user_email" to "email" to match your database schema
-    response = supabase.table("chat_history").select("*").eq("email", user_email).eq("subject", subject).order("created_at").execute()
-    return response.data
+    response = (
+        supabase.table("chat_history")
+        .select("id, role, content, created_at")
+        .eq("email", user_email)
+        .eq("subject", subject)
+        .order("id", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    rows = response.data or []
+    rows.reverse()
+    return rows
+
 
 def save_chat_message(user_email, subject, role, content):
     """Saves a single message turn to Supabase."""
@@ -175,6 +194,7 @@ def save_chat_message(user_email, subject, role, content):
     except Exception as e:
         print(f"Error saving chat message: {e}")
 
+
 def get_subject_text(subject, user_email):
     """Retrieves all text for a subject (used for Quiz/Study Guide generation)."""
     supabase = get_supabase()
@@ -188,10 +208,12 @@ def get_subject_text(subject, user_email):
     except Exception as e:
         print(f"Error getting subject text: {e}")
         return ""
+
+
 def delete_file(user_email, subject_name, filename):
     """Deletes a specific file's vectors and removes it from Supabase storage."""
     supabase = get_supabase()
-    
+
     # 1. Delete only the vectors associated with this specific file
     try:
         supabase.table("veda_documents").delete().eq("user_email", user_email).eq("subject", subject_name).eq("source", filename).execute()
