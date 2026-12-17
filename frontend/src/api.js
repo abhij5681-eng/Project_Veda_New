@@ -1,4 +1,4 @@
-const API_BASE = "https://project-veda-new.onrender.com/api";
+const API_BASE = "https://veda-ulx4.onrender.com/api";
 const ROOT_BASE = API_BASE.replace(/\/api$/, "");
 const ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.pptx', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
 
