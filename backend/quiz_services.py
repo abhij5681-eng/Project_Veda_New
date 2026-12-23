@@ -1,4 +1,5 @@
 import json
+import re
 from typing import List, Optional, Dict
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -99,10 +100,8 @@ def _compute_sm2_schedule(concept: dict, is_correct: bool, now_utc: datetime) ->
 
 def _parse_and_validate_mcq(raw_text: str, fallback_concept: str = "") -> dict:
     cleaned = raw_text.strip()
-    if cleaned.startswith("```json"):
-        cleaned = cleaned[7:-3].strip()
-    elif cleaned.startswith("```"):
-        cleaned = cleaned[3:-3].strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
 
     data = json.loads(cleaned)
     if not isinstance(data, dict):
@@ -116,15 +115,23 @@ def _parse_and_validate_mcq(raw_text: str, fallback_concept: str = "") -> dict:
     if not question or not isinstance(options, list) or len(options) != 4 or not correct_answer:
         raise ValueError("Quiz JSON missing required question, 4 options, or correct_answer")
 
+    cleaned_options = [str(opt).strip() for opt in options]
+    if correct_answer not in cleaned_options:
+        # Case-insensitive fallback match before rejecting
+        matched = next((opt for opt in cleaned_options if opt.lower() == correct_answer.lower()), None)
+        if not matched:
+            raise ValueError("Quiz JSON correct_answer does not match any option")
+        correct_answer = matched
+
     data["question"] = question
-    data["options"] = [str(opt).strip() for opt in options]
+    data["options"] = cleaned_options
     data["correct_answer"] = correct_answer
     data["concept_tested"] = concept_tested
     return data
 
 
 @router.get("/mastery")
-async def get_concept_mastery(user_email: str, workspace_id: str, http_request: Request):
+def get_concept_mastery(user_email: str, workspace_id: str, http_request: Request):
     authed_email = require_auth_user(http_request, user_email)
     try:
         supabase = get_supabase()
@@ -192,7 +199,7 @@ async def get_concept_mastery(user_email: str, workspace_id: str, http_request: 
 
 
 @router.post("/generate")
-async def generate_quiz_question(request: QuizRequest, http_request: Request):
+def generate_quiz_question(request: QuizRequest, http_request: Request):
     authed_email = require_auth_user(http_request, request.user_id)
     try:
         supabase = get_supabase()
@@ -322,7 +329,7 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
                 "concepts_tested": new_concepts,
                 "previous_questions": new_questions,
             }
-        ).eq("id", session_id).execute()
+        ).eq("id", session_id).eq("user_id", authed_email).execute()
 
         return quiz_data
 
@@ -334,7 +341,7 @@ Return ONLY a raw JSON object matching this exact structure (keep dictionary key
 
 
 @router.post("/proactive")
-async def generate_proactive_question(request: ProactiveQuizRequest, http_request: Request):
+def generate_proactive_question(request: ProactiveQuizRequest, http_request: Request):
     authed_email = require_auth_user(http_request, request.user_email)
     try:
         supabase = get_supabase()
@@ -471,7 +478,7 @@ Return ONLY a raw JSON object matching this exact structure:
                 "concepts_tested": new_concepts,
                 "previous_questions": new_questions,
             }
-        ).eq("id", session_id).execute()
+        ).eq("id", session_id).eq("user_id", authed_email).execute()
 
         quiz_data["status"] = "success"
         quiz_data["concept_id"] = target_concept["id"]
@@ -486,29 +493,44 @@ Return ONLY a raw JSON object matching this exact structure:
 
 
 @router.post("/update-mastery")
-async def update_concept_mastery(request: UpdateMasteryRequest, http_request: Request):
+def update_concept_mastery(request: UpdateMasteryRequest, http_request: Request):
     authed_email = require_auth_user(http_request, request.user_email)
     try:
         supabase = get_supabase()
         now_utc = datetime.now(timezone.utc)
 
-        res = supabase.table("concept_mastery").select("*").eq("id", request.concept_id).execute()
+        query = (
+            supabase.table("concept_mastery")
+            .select("*")
+            .eq("id", request.concept_id)
+            .eq("user_email", authed_email)
+        )
+        if request.workspace_id:
+            query = query.eq("workspace_id", request.workspace_id)
+
+        res = query.limit(1).execute()
         if not res.data:
-            return {"status": "error", "message": "Concept not found"}
+            raise HTTPException(status_code=404, detail="Concept not found in this workspace.")
 
         concept = res.data[0]
-        if (concept.get("user_email") or "").strip().lower() != authed_email:
-            raise HTTPException(status_code=403, detail="Cannot modify mastery for another user.")
+        resolved_workspace = concept.get("workspace_id") or request.workspace_id
 
         sm2_update = _compute_sm2_schedule(concept, request.is_correct, now_utc)
-        supabase.table("concept_mastery").update(sm2_update).eq("id", request.concept_id).execute()
+        (
+            supabase.table("concept_mastery")
+            .update(sm2_update)
+            .eq("id", request.concept_id)
+            .eq("user_email", authed_email)
+            .eq("workspace_id", resolved_workspace)
+            .execute()
+        )
 
-        if request.workspace_id and request.question_text:
+        if resolved_workspace and request.question_text:
             session_res = (
                 supabase.table("quiz_sessions")
                 .select("*")
                 .eq("user_id", authed_email)
-                .eq("workspace_id", request.workspace_id)
+                .eq("workspace_id", resolved_workspace)
                 .eq("is_active", True)
                 .execute()
             )
@@ -518,7 +540,7 @@ async def update_concept_mastery(request: UpdateMasteryRequest, http_request: Re
                 if request.question_text not in prev_qs:
                     supabase.table("quiz_sessions").update(
                         {"previous_questions": (prev_qs + [request.question_text])[-30:]}
-                    ).eq("id", session_data["id"]).execute()
+                    ).eq("id", session_data["id"]).eq("user_id", authed_email).execute()
 
         return {
             "status": "success",
