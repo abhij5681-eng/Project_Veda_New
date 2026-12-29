@@ -16,3 +16,4 @@ python-pptx
 pypdf
 edge-tts
 groq>=1.7.0
+slowapi

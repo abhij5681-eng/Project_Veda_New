@@ -16,6 +16,10 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 import edge_tts
 
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+
 from security import create_access_token, require_auth_user
 from ingestion_worker import run_background_ingestion
 from llm_router import llm_router
@@ -43,7 +47,17 @@ from proactive_services import router as proactive_router
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 MAX_OTP_ATTEMPTS = 5
 
-app = FastAPI(title="Project Veda API")
+IS_PROD = os.getenv("ENV", "").strip().lower() == "production"
+
+limiter = Limiter(key_func=get_remote_address)
+app = FastAPI(
+    title="Project Veda API",
+    docs_url=None if IS_PROD else "/docs",
+    redoc_url=None if IS_PROD else "/redoc",
+    openapi_url=None if IS_PROD else "/openapi.json",
+)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 origins = [
     "http://localhost:5173",
@@ -313,6 +327,7 @@ def _clean_text_for_tts(raw_text: str) -> str:
 
 
 @app.post("/api/tts")
+@limiter.limit("20/minute")
 async def text_to_speech(req: TtsReq, request: Request):
     require_auth_user(request)
     clean_text = _clean_text_for_tts(req.text)
@@ -335,7 +350,8 @@ async def text_to_speech(req: TtsReq, request: Request):
 
 # --- AUTH ENDPOINTS ---
 @app.post("/api/auth/login")
-def login(req: LoginReq):
+@limiter.limit("10/minute")
+def login(req: LoginReq, request: Request):
     email = req.email.strip().lower()
     supabase = get_supabase()
     res = supabase.table("custom_users").select("*").eq("email", email).execute()
@@ -346,7 +362,8 @@ def login(req: LoginReq):
 
 
 @app.post("/api/auth/send-otp")
-def request_otp(req: SignupReq):
+@limiter.limit("5/minute")
+def request_otp(req: SignupReq, request: Request):
     email = req.email.strip().lower()
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
@@ -375,7 +392,8 @@ def request_otp(req: SignupReq):
 
 
 @app.post("/api/auth/verify-otp")
-def verify_otp(req: VerifyOtpReq):
+@limiter.limit("10/minute")
+def verify_otp(req: VerifyOtpReq, request: Request):
     email = req.email.strip().lower()
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
@@ -394,7 +412,8 @@ def verify_otp(req: VerifyOtpReq):
 
 
 @app.post("/api/auth/forgot-password")
-def forgot_password(req: ForgotPasswordReq):
+@limiter.limit("5/minute")
+def forgot_password(req: ForgotPasswordReq, request: Request):
     email = req.email.strip().lower()
     supabase = get_supabase()
     existing = supabase.table("custom_users").select("email").eq("email", email).execute()
@@ -425,7 +444,8 @@ def forgot_password(req: ForgotPasswordReq):
 
 
 @app.post("/api/auth/reset-password")
-def reset_password(req: ResetPasswordReq):
+@limiter.limit("10/minute")
+def reset_password(req: ResetPasswordReq, request: Request):
     email = req.email.strip().lower()
     if len(req.new_password) < 6:
         raise HTTPException(status_code=400, detail="New password must be at least 6 characters.")
@@ -551,7 +571,8 @@ def revoke_share_link(req: ShareWorkspaceReq, request: Request):
 
 
 @app.get("/api/share/{share_token}")
-def get_shared_workspace(share_token: str):
+@limiter.limit("30/minute")
+def get_shared_workspace(share_token: str, request: Request):
     supabase = get_supabase()
     share_res = (
         supabase.table("shared_workspaces")
@@ -604,15 +625,19 @@ def get_shared_workspace(share_token: str):
 
 
 @app.post("/api/share/chat/stream")
+@limiter.limit("10/minute")
 async def shared_chat_stream(req: SharedChatReq, request: Request):
-    supabase = get_supabase()
-    share_res = (
-        supabase.table("shared_workspaces")
-        .select("owner_email, workspace_id")
-        .eq("share_token", req.share_token)
-        .eq("is_active", True)
-        .execute()
-    )
+    def _lookup_share():
+        supabase = get_supabase()
+        return (
+            supabase.table("shared_workspaces")
+            .select("owner_email, workspace_id")
+            .eq("share_token", req.share_token)
+            .eq("is_active", True)
+            .execute()
+        )
+
+    share_res = await asyncio.to_thread(_lookup_share)
     if not share_res.data:
         raise HTTPException(status_code=404, detail="Shared workspace not found or link was revoked.")
 
@@ -636,6 +661,7 @@ async def shared_chat_stream(req: SharedChatReq, request: Request):
 
 
 @app.post("/api/share/clone")
+@limiter.limit("10/minute")
 def clone_shared_workspace(req: CloneSharedReq, request: Request):
     target_email = require_auth_user(request, req.target_email)
     supabase = get_supabase()
@@ -715,6 +741,7 @@ def clone_shared_workspace(req: CloneSharedReq, request: Request):
 
 
 @app.post("/api/upload", status_code=202)
+@limiter.limit("10/minute")
 async def upload_file(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -737,25 +764,28 @@ async def upload_file(
         if len(contents) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="File exceeds the 15 MB upload limit.")
 
-        supabase = get_supabase()
-        now_iso = datetime.now(timezone.utc).isoformat()
-        job_res = (
-            supabase.table("document_jobs")
-            .upsert(
-                {
-                    "user_email": authed_email,
-                    "workspace_id": subject,
-                    "filename": file.filename,
-                    "status": "queued",
-                    "total_chunks": 0,
-                    "processed_chunks": 0,
-                    "error_message": None,
-                    "updated_at": now_iso,
-                },
-                on_conflict="user_email,workspace_id,filename",
+        def _create_job():
+            supabase = get_supabase()
+            now_iso = datetime.now(timezone.utc).isoformat()
+            return (
+                supabase.table("document_jobs")
+                .upsert(
+                    {
+                        "user_email": authed_email,
+                        "workspace_id": subject,
+                        "filename": file.filename,
+                        "status": "queued",
+                        "total_chunks": 0,
+                        "processed_chunks": 0,
+                        "error_message": None,
+                        "updated_at": now_iso,
+                    },
+                    on_conflict="user_email,workspace_id,filename",
+                )
+                .execute()
             )
-            .execute()
-        )
+
+        job_res = await asyncio.to_thread(_create_job)
         job_id = job_res.data[0]["id"]
 
         background_tasks.add_task(
@@ -798,7 +828,7 @@ def get_upload_status(user_email: str, subject: str, request: Request):
 
 
 @app.delete("/api/file")
-async def delete_document(
+def delete_document(
     filename: str,
     subject: str,
     user_email: str,
@@ -856,6 +886,7 @@ def update_chat_history(req: UpdateHistoryReq, request: Request):
 
 
 @app.post("/api/chat/stream")
+@limiter.limit("30/minute")
 async def chat_stream(req: ChatReq, request: Request):
     authed_email = require_auth_user(request, req.user_email)
     image_bytes = None
@@ -876,9 +907,9 @@ async def chat_stream(req: ChatReq, request: Request):
     if not effective_question and image_bytes:
         effective_question = "Please analyze this screenshot and explain it clearly."
 
-    chat_history = load_chat_history(authed_email, req.subject)
+    chat_history = await asyncio.to_thread(load_chat_history, authed_email, req.subject)
     saved_user_text = f"[Attached Screenshot]\n{effective_question}" if image_bytes else effective_question
-    save_chat_message(authed_email, req.subject, "user", saved_user_text)
+    await asyncio.to_thread(save_chat_message, authed_email, req.subject, "user", saved_user_text)
 
     async def event_generator():
         full_response = ""
@@ -896,31 +927,32 @@ async def chat_stream(req: ChatReq, request: Request):
             full_response += chunk
             yield chunk
         if full_response.strip():
-            save_chat_message(authed_email, req.subject, "assistant", full_response)
+            await asyncio.to_thread(save_chat_message, authed_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 
 
 @app.post("/api/tools/generate")
+@limiter.limit("15/minute")
 async def generate_tool(req: ToolReq, request: Request):
     authed_email = require_auth_user(request, req.user_email)
-    subject_text = get_subject_text(req.subject, authed_email)
+    subject_text = await asyncio.to_thread(get_subject_text, req.subject, authed_email)
     if not subject_text:
         raise HTTPException(status_code=400, detail="No content available for this workspace.")
 
     if req.tool_type == "quiz":
-        prompt = f"""You are Veda, a human teacher. Start an interactive quiz based on the notes below. 
+        prompt = f"""You are Veda, a human teacher. Start an interactive quiz based on the notes below.
         CRITICAL INSTRUCTIONS:
 1. Generate EXACTLY ONE multiple-choice question.
 2. Provide the question and options A, B, C, and D.
 3. DO NOT output more than one question.
-4. DO NOT provide the answer key or tell the student the correct answer yet. 
+4. DO NOT provide the answer key or tell the student the correct answer yet.
 5. You MUST write the question and all options entirely in {req.language}.
-        
+
         Notes:
         {subject_text[:30000]}"""
     else:
-        profile = get_learner_mastery_profile(authed_email, req.subject)
+        profile = await asyncio.to_thread(get_learner_mastery_profile, authed_email, req.subject)
         weak_list = ", ".join(profile["weak"]) if profile["weak"] else "None"
         mod_list = ", ".join(profile["moderate"]) if profile["moderate"] else "None"
         untested_list = ", ".join(profile["untested"]) if profile["untested"] else "None"
@@ -958,7 +990,7 @@ Uploaded Notes ({req.subject}):
             full_response += chunk
             yield chunk
         if full_response.strip():
-            save_chat_message(authed_email, req.subject, "assistant", full_response)
+            await asyncio.to_thread(save_chat_message, authed_email, req.subject, "assistant", full_response)
 
     return StreamingResponse(event_generator(), media_type="text/plain")
 
