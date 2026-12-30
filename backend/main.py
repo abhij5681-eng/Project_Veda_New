@@ -41,7 +41,7 @@ from ai_services import (
     build_proactive_workspace_nudge,
 )
 from quiz_services import router as quiz_router
-from document_parser import SUPPORTED_EXTENSIONS
+from document_parser import SUPPORTED_EXTENSIONS, validate_upload_bytes
 from screenshot_kb import router as screenshot_kb_router
 from proactive_services import router as proactive_router
 
@@ -756,19 +756,30 @@ async def upload_file(
     file: UploadFile = File(...),
 ):
     authed_email = require_auth_user(request, user_email)
-    ext = os.path.splitext(file.filename.lower())[1]
-    if ext not in SUPPORTED_EXTENSIONS:
+    safe_filename = os.path.basename((file.filename or "").replace("\\", "/")).strip()
+    ext = os.path.splitext(safe_filename.lower())[1]
+    if not safe_filename or ext not in SUPPORTED_EXTENSIONS:
         return {
-            "message": f"Unsupported file format ({ext}): {file.filename}",
+            "message": f"Unsupported file format ({ext}): {safe_filename}",
             "status": "ignored",
         }
 
     try:
-        contents = await file.read()
+        contents = await file.read(MAX_UPLOAD_BYTES + 1)
         if not contents:
-            raise HTTPException(status_code=400, detail=f"Uploaded file '{file.filename}' is empty.")
+            raise HTTPException(status_code=400, detail=f"Uploaded file '{safe_filename}' is empty.")
         if len(contents) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="File exceeds the 15 MB upload limit.")
+
+        try:
+            detected_mime = await asyncio.to_thread(
+                validate_upload_bytes,
+                contents,
+                safe_filename,
+                file.content_type or "",
+            )
+        except ValueError as val_err:
+            raise HTTPException(status_code=400, detail=str(val_err))
 
         def _create_job():
             supabase = get_supabase()
@@ -779,7 +790,7 @@ async def upload_file(
                     {
                         "user_email": authed_email,
                         "workspace_id": subject,
-                        "filename": file.filename,
+                        "filename": safe_filename,
                         "status": "queued",
                         "total_chunks": 0,
                         "processed_chunks": 0,
@@ -799,16 +810,16 @@ async def upload_file(
             job_id=job_id,
             user_email=authed_email,
             subject=subject,
-            filename=file.filename,
-            content_type=file.content_type or "",
+            filename=safe_filename,
+            content_type=detected_mime or file.content_type or "",
             file_bytes=contents,
         )
 
         return {
-            "message": f"Indexing started for {file.filename}",
+            "message": f"Indexing started for {safe_filename}",
             "status": "queued",
             "job_id": job_id,
-            "filename": file.filename,
+            "filename": safe_filename,
         }
 
     except HTTPException:

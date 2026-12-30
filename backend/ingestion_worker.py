@@ -9,11 +9,18 @@ from db_services import (
 from document_parser import extract_text_from_upload
 from ai_services import extract_concepts
 
+MAX_CHUNKS = 300
+
 
 def _update_job(job_id: str, **fields) -> None:
     supabase = get_supabase()
     fields["updated_at"] = datetime.now(timezone.utc).isoformat()
     supabase.table("document_jobs").update(fields).eq("id", job_id).execute()
+
+
+def _delete_ids_batched(supabase, table_name: str, ids: list, batch_size: int = 100) -> None:
+    for i in range(0, len(ids), batch_size):
+        supabase.table(table_name).delete().in_("id", ids[i : i + batch_size]).execute()
 
 
 def run_background_ingestion(
@@ -24,15 +31,12 @@ def run_background_ingestion(
     content_type: str,
     file_bytes: bytes,
 ) -> None:
-    """Executes text extraction, chunk embedding, vector batch upsert, and concept mapping asynchronously."""
+    """Validates, extracts, embeds with non-destructive swap, stores original file, and maps concepts."""
     supabase = get_supabase()
     try:
         _update_job(job_id, status="processing", processed_chunks=0, error_message=None)
 
-        # 1. Store original file in Supabase Storage
-        upload_to_supabase_storage(user_email, subject, filename, file_bytes)
-
-        # 2. Extract text (PDF, DOCX, PPTX, MD, TXT, or multimodal diagram)
+        # 1. Validate & extract text BEFORE uploading to storage
         extracted_text = extract_text_from_upload(
             file_bytes=file_bytes,
             filename=filename,
@@ -42,35 +46,58 @@ def run_background_ingestion(
             raise ValueError(f"No readable text could be extracted from '{filename}'.")
 
         chunks = process_raw_text(extracted_text)
+        if len(chunks) > MAX_CHUNKS:
+            raise ValueError(f"Document exceeds the {MAX_CHUNKS}-chunk indexing limit ({len(chunks)} chunks).")
         total = len(chunks)
         _update_job(job_id, total_chunks=total)
 
-        # 3. Clean stale chunks if re-uploading an updated version of the same file
-        supabase.table("veda_documents").delete() \
-            .eq("user_email", user_email) \
-            .eq("subject", subject) \
-            .eq("source", filename) \
+        # 2. Store original file only after validation and extraction succeed
+        upload_to_supabase_storage(user_email, subject, filename, file_bytes)
+
+        # 3. Non-destructive re-upload: snapshot old IDs, insert new chunks first, delete old only on success
+        existing_res = (
+            supabase.table("veda_documents")
+            .select("id")
+            .eq("user_email", user_email)
+            .eq("subject", subject)
+            .eq("source", filename)
             .execute()
-
-        # 4. Embed and batch-insert chunks (10 per batch) with gentle pacing to protect API RPM
+        )
+        old_ids = [row["id"] for row in (existing_res.data or []) if "id" in row]
+        inserted_ids = []
         batch = []
-        for idx, chunk in enumerate(chunks, start=1):
-            embedding = get_embedding(chunk)
-            batch.append({
-                "user_email": user_email,
-                "subject": subject,
-                "source": filename,
-                "content": chunk,
-                "embedding": embedding,
-            })
 
-            if len(batch) >= 10 or idx == total:
-                supabase.table("veda_documents").insert(batch).execute()
-                batch.clear()
-                _update_job(job_id, processed_chunks=idx)
-                time.sleep(0.15)
+        try:
+            for idx, chunk in enumerate(chunks, start=1):
+                embedding = get_embedding(chunk)
+                batch.append({
+                    "user_email": user_email,
+                    "subject": subject,
+                    "source": filename,
+                    "content": chunk,
+                    "embedding": embedding,
+                })
 
-        # 5. Extract & upsert syllabus concepts with SM-2 defaults into concept_mastery
+                if len(batch) >= 10 or idx == total:
+                    ins_res = supabase.table("veda_documents").insert(batch).execute()
+                    inserted_ids.extend(
+                        row["id"] for row in (ins_res.data or []) if "id" in row
+                    )
+                    batch.clear()
+                    _update_job(job_id, processed_chunks=idx)
+                    time.sleep(0.15)
+        except Exception:
+            if inserted_ids:
+                try:
+                    _delete_ids_batched(supabase, "veda_documents", inserted_ids)
+                except Exception as cleanup_err:
+                    print(f"[IngestionWorker] Rollback cleanup error for {filename}: {cleanup_err}")
+            raise
+
+        if old_ids:
+            _delete_ids_batched(supabase, "veda_documents", old_ids)
+
+        # 4. Extract & upsert syllabus concepts with SM-2 defaults into concept_mastery
         full_text = "\n".join(chunks)[:30000]
         concepts = extract_concepts(full_text)
         if concepts:
