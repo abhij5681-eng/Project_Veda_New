@@ -4,6 +4,7 @@ import io
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from dotenv import load_dotenv
@@ -353,9 +354,14 @@ async def text_to_speech(req: TtsReq, request: Request):
 @limiter.limit("10/minute")
 def login(req: LoginReq, request: Request):
     email = req.email.strip().lower()
+    t0 = time.perf_counter()
     supabase = get_supabase()
-    res = supabase.table("custom_users").select("*").eq("email", email).execute()
-    if res.data and verify_password(req.password, res.data[0]["password_hash"]):
+    res = supabase.table("custom_users").select("email, password_hash").eq("email", email).execute()
+    t1 = time.perf_counter()
+    is_valid = bool(res.data) and verify_password(req.password, res.data[0]["password_hash"])
+    t2 = time.perf_counter()
+    print(f"[login-timing] db={t1 - t0:.3f}s bcrypt={t2 - t1:.3f}s")
+    if is_valid:
         token = create_access_token(email)
         return {"status": "success", "user_email": email, "access_token": token}
     raise HTTPException(status_code=401, detail="Invalid credentials")
