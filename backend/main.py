@@ -871,20 +871,18 @@ def update_chat_history(req: UpdateHistoryReq, request: Request):
     authed_email = require_auth_user(request, req.user_email)
     supabase = get_supabase()
     try:
-        supabase.table("chat_history").delete().eq("email", authed_email).eq("subject", req.subject).execute()
-
-        if req.messages:
-            new_rows = [
-                {
-                    "email": authed_email,
-                    "subject": req.subject,
-                    "role": msg["role"],
-                    "content": msg["content"],
-                }
-                for msg in req.messages
-            ]
-            supabase.table("chat_history").insert(new_rows).execute()
-
+        cleaned_messages = [
+            {"role": msg["role"], "content": msg["content"]}
+            for msg in (req.messages or [])
+        ]
+        supabase.rpc(
+            "replace_chat_history",
+            {
+                "p_email": authed_email,
+                "p_subject": req.subject,
+                "p_messages": cleaned_messages,
+            },
+        ).execute()
         return {"status": "success"}
     except Exception as e:
         print(f"Edit error: {e}")
