@@ -1,11 +1,12 @@
 import os
 import io
+import threading
 import PyPDF2
 from supabase import create_client, Client
 from google import genai
 from google.genai import types
 
-_supabase_client: Client | None = None
+_thread_local = threading.local()
 
 
 def get_embedding(text: str):
@@ -32,13 +33,16 @@ def get_embedding(text: str):
 
 
 def get_supabase() -> Client:
-    """Reuses a single Supabase client instance across requests."""
-    global _supabase_client
-    if _supabase_client is None:
+    """Returns a thread-local Supabase client to avoid cross-thread socket collisions."""
+    client = getattr(_thread_local, "supabase_client", None)
+    if client is None:
         url = os.environ.get("SUPABASE_URL")
         key = os.environ.get("SUPABASE_KEY")
-        _supabase_client = create_client(url, key)
-    return _supabase_client
+        if not url or not key:
+            raise RuntimeError("SUPABASE_URL and SUPABASE_KEY must be set.")
+        client = create_client(url, key)
+        _thread_local.supabase_client = client
+    return client
 
 
 def process_pdf(file_bytes):
@@ -114,17 +118,22 @@ def delete_workspace(subject_name, user_email):
 
 
 def replace_chat_history(user_email, subject, messages):
-    """Used for the 'Edit Message' time-machine feature."""
+    """Used for the 'Edit Message' time-machine feature (atomic RPC)."""
     supabase = get_supabase()
     if supabase:
         try:
-            supabase.table("chat_history").delete().eq("email", user_email).eq("subject", subject).execute()
-            if messages:
-                records = [
-                    {"email": user_email, "subject": subject, "role": m["role"], "content": m["content"]}
-                    for m in messages
-                ]
-                supabase.table("chat_history").insert(records).execute()
+            cleaned_messages = [
+                {"role": m["role"], "content": m["content"]}
+                for m in (messages or [])
+            ]
+            supabase.rpc(
+                "replace_chat_history",
+                {
+                    "p_email": user_email,
+                    "p_subject": subject,
+                    "p_messages": cleaned_messages,
+                },
+            ).execute()
         except Exception as e:
             print(f"Error replacing chat history: {e}")
 
